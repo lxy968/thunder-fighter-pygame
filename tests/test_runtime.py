@@ -1,3 +1,5 @@
+import pygame
+
 from neon_sortie.app import NeonSortieApp
 
 
@@ -40,5 +42,84 @@ def test_pressure_warning_and_boss_transition_are_reachable() -> None:
         app.update(2.1)
         assert app.boss is not None
         assert app.boss.alive
+    finally:
+        app.close()
+
+
+def test_repair_accepts_lowercase_uppercase_and_physical_q_scancode() -> None:
+    app = NeonSortieApp(headless=True, save_enabled=False)
+    try:
+        cases = (
+            {"key": pygame.K_q, "unicode": "q", "scancode": pygame.KSCAN_Q},
+            {
+                "key": pygame.K_q,
+                "unicode": "Q",
+                "scancode": pygame.KSCAN_Q,
+                "mod": pygame.KMOD_SHIFT,
+            },
+            {"key": pygame.K_UNKNOWN, "unicode": "", "scancode": pygame.KSCAN_Q},
+        )
+        for event_values in cases:
+            app.selected_tactical = 2
+            app.selected_intensity = 1
+            app.start_run()
+            assert app.player is not None
+            app.player.health = 60
+            event = pygame.event.Event(pygame.KEYDOWN, **event_values)
+            assert app._is_tactical_key_event(event)
+            app._handle_key_down(event)
+            assert app.player.health == 90
+            assert app.player.tactical_cooldown == 38
+    finally:
+        app.close()
+
+
+def test_polled_q_and_clickable_skill_icon_activate_repair() -> None:
+    app = NeonSortieApp(headless=True, save_enabled=False)
+    try:
+        app.selected_tactical = 2
+        app.start_run()
+        assert app.player is not None
+        app.player.health = 60
+        app._apply_polled_skill_state(True, False)
+        assert app.player.health == 90
+        assert app.q_poll_latched
+
+        app.start_run()
+        app.player.health = 60
+        app._handle_mouse_down(1, pygame.Vector2(1095, 625))
+        assert app.player.health == 90
+        assert app.player.tactical_cooldown == 38
+    finally:
+        app.close()
+
+
+def test_repair_reports_full_health_and_cooldown_reasons() -> None:
+    app = NeonSortieApp(headless=True, save_enabled=False)
+    try:
+        app.selected_tactical = 2
+        app.start_run()
+        assert not app.request_tactical_skill()
+        assert "耐久已满" in app.toast.text
+
+        assert app.player is not None
+        app.player.health = 60
+        assert app.request_tactical_skill()
+        assert not app.request_tactical_skill()
+        assert "冷却中" in app.toast.text
+    finally:
+        app.close()
+
+
+def test_invulnerability_blocks_damage() -> None:
+    app = NeonSortieApp(headless=True, save_enabled=False)
+    try:
+        app.selected_tactical = 1
+        app.start_run()
+        assert app.player is not None
+        health = app.player.health
+        assert app.request_tactical_skill()
+        app.damage_player(50)
+        assert app.player.health == health
     finally:
         app.close()

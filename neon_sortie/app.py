@@ -164,7 +164,7 @@ class NeonSortieApp:
             os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
         pygame.mixer.pre_init(22_050, -16, 1, 256)
         pygame.init()
-        pygame.display.set_caption("霓虹突击 · Python版")
+        pygame.display.set_caption("雷霆战机 · Python版")
         flags = 0 if headless else pygame.RESIZABLE
         self.screen = pygame.display.set_mode((WIDTH, HEIGHT), flags)
         self.canvas = pygame.Surface((WIDTH, HEIGHT)).convert()
@@ -207,6 +207,9 @@ class NeonSortieApp:
         self.last_drop = ""
         self.shield_drop_cooldown = 0.0
         self.drag_capture_radius = 58.0
+        self.q_poll_latched = False
+        self.space_poll_latched = False
+        self.window_focused = True
         self._viewport = pygame.Rect(0, 0, WIDTH, HEIGHT)
         self.stars = self._create_stars()
 
@@ -280,14 +283,42 @@ class NeonSortieApp:
             if event.type == pygame.QUIT:
                 self.running = False
             elif event.type == pygame.KEYDOWN:
-                self._handle_key_down(event.key)
+                self._handle_key_down(event)
+            elif event.type == pygame.KEYUP:
+                if self._is_tactical_key_event(event):
+                    self.q_poll_latched = False
+                if getattr(event, "key", None) == pygame.K_SPACE:
+                    self.space_poll_latched = False
             elif event.type == pygame.MOUSEBUTTONDOWN:
                 self._handle_mouse_down(event.button, self.logical_mouse(event.pos))
             elif event.type == pygame.MOUSEBUTTONUP:
                 if event.button == 1 and self.player:
                     self.player.dragging = False
+            elif event.type == getattr(pygame, "WINDOWFOCUSLOST", -1):
+                self.window_focused = False
+                if self.player:
+                    self.player.dragging = False
+                if self.state == "playing":
+                    self.show_toast("游戏窗口已失去键盘焦点，请点击窗口继续")
+            elif event.type == getattr(pygame, "WINDOWFOCUSGAINED", -1):
+                if not self.window_focused and self.state == "playing":
+                    self.show_toast("键盘焦点已恢复")
+                self.window_focused = True
 
-    def _handle_key_down(self, key: int) -> None:
+    @staticmethod
+    def _is_tactical_key_event(event: pygame.event.Event) -> bool:
+        key = getattr(event, "key", None)
+        unicode_value = str(getattr(event, "unicode", "") or "").casefold()
+        scancode = getattr(event, "scancode", None)
+        return (
+            key == pygame.K_q
+            or unicode_value == "q"
+            or scancode == getattr(pygame, "KSCAN_Q", 20)
+        )
+
+    def _handle_key_down(self, event: pygame.event.Event) -> None:
+        key = getattr(event, "key", None)
+        tactical_requested = self._is_tactical_key_event(event)
         if self.state == "menu":
             if key in (pygame.K_RETURN, pygame.K_SPACE):
                 self._button_sound()
@@ -311,9 +342,11 @@ class NeonSortieApp:
                     self.player.dragging = False
                 self.state = "paused"
             elif key == pygame.K_SPACE:
-                self.activate_main_skill()
-            elif key == pygame.K_q:
-                self.activate_tactical_skill()
+                self.space_poll_latched = True
+                self.request_main_skill()
+            elif tactical_requested:
+                self.q_poll_latched = True
+                self.request_tactical_skill()
         elif self.state == "paused":
             if key == pygame.K_ESCAPE:
                 self.state = "playing"
@@ -322,6 +355,29 @@ class NeonSortieApp:
                 self.start_run()
             elif key == pygame.K_ESCAPE:
                 self.state = "menu"
+
+    def _poll_skill_keys(self) -> None:
+        if self.state != "playing":
+            self.q_poll_latched = False
+            self.space_poll_latched = False
+            return
+        pressed = pygame.key.get_pressed()
+        q_down = bool(pressed[pygame.K_q])
+        space_down = bool(pressed[pygame.K_SPACE])
+        self._apply_polled_skill_state(q_down, space_down)
+
+    def _apply_polled_skill_state(self, q_down: bool, space_down: bool) -> None:
+        if q_down and not self.q_poll_latched:
+            self.q_poll_latched = True
+            self.request_tactical_skill()
+        elif not q_down:
+            self.q_poll_latched = False
+
+        if space_down and not self.space_poll_latched:
+            self.space_poll_latched = True
+            self.request_main_skill()
+        elif not space_down:
+            self.space_poll_latched = False
 
     def _handle_mouse_down(self, button: int, pos: pygame.Vector2) -> None:
         if self.state == "menu" and button == 1:
@@ -357,13 +413,17 @@ class NeonSortieApp:
                         self.player.dragging = False
                     self._button_sound()
                     self.state = "paused"
+                elif pygame.Rect(1044, 570, 102, 132).collidepoint(pos):
+                    self.request_tactical_skill()
+                elif pygame.Rect(1147, 565, 106, 137).collidepoint(pos):
+                    self.request_main_skill()
                 elif self.player and self.player.pos.distance_to(pos) <= self.drag_capture_radius:
                     self.player.dragging = True
                     self.player.drag_offset = self.player.pos - pos
             elif button == 2:
-                self.activate_tactical_skill()
+                self.request_tactical_skill()
             elif button == 3:
-                self.activate_main_skill()
+                self.request_main_skill()
         elif self.state == "paused" and button == 1:
             if pygame.Rect(480, 330, 320, 64).collidepoint(pos):
                 self._button_sound()
@@ -420,12 +480,15 @@ class NeonSortieApp:
         self.seconds_since_drop = 0.0
         self.last_drop = ""
         self.shield_drop_cooldown = 0.0
+        self.q_poll_latched = False
+        self.space_poll_latched = False
 
     def update(self, dt: float) -> None:
         self._update_stars(dt)
         if self.state != "playing" or self.player is None:
             return
 
+        self._poll_skill_keys()
         self.elapsed += dt
         self.player.update_timers(dt)
         self.toast.remaining = max(0.0, self.toast.remaining - dt)
@@ -531,6 +594,14 @@ class NeonSortieApp:
                 if self.boss.take_damage(boss_damage):
                     self._boss_defeated()
 
+    def request_main_skill(self) -> bool:
+        if self.state != "playing" or self.player is None:
+            return False
+        if not self.player.main_ready:
+            self.show_toast(f"主技能冷却中：{self.player.main_cooldown:.1f} 秒")
+            return False
+        return self.activate_main_skill()
+
     def activate_main_skill(self) -> bool:
         if self.state != "playing" or self.player is None or not self.player.main_ready:
             return False
@@ -560,6 +631,14 @@ class NeonSortieApp:
         self.sounds.play("pickup", 0.55)
         self.add_shake(5, 0.14)
         return True
+
+    def request_tactical_skill(self) -> bool:
+        if self.state != "playing" or self.player is None:
+            return False
+        if not self.player.tactical_ready:
+            self.show_toast(f"子技能冷却中：{self.player.tactical_cooldown:.1f} 秒")
+            return False
+        return self.activate_tactical_skill()
 
     def activate_tactical_skill(self) -> bool:
         if self.state != "playing" or self.player is None or not self.player.tactical_ready:
@@ -1025,7 +1104,7 @@ class NeonSortieApp:
         overlay.fill((2, 8, 25, 155))
         surface.blit(overlay, (0, 0))
         self.draw_text(surface, "独立空战网络", 23, CYAN, (WIDTH / 2, 176), bold=True)
-        self.draw_text(surface, "霓虹突击", 84, WHITE, (WIDTH / 2, 264), bold=True, shadow=True)
+        self.draw_text(surface, "雷霆战机", 84, WHITE, (WIDTH / 2, 264), bold=True, shadow=True)
         self.draw_text(
             surface,
             "驾驶三种战机，突破敌方编队并摧毁黑曜核心",
@@ -1037,7 +1116,7 @@ class NeonSortieApp:
         self.draw_button(surface, pygame.Rect(530, 450, 220, 58), "退出游戏", False)
         self.draw_text(
             surface,
-            "移动：WASD / 方向键 / 拖拽战机　·　主技能：空格 / 右键　·　子技能：Q / 中键",
+            "移动：WASD / 方向键 / 拖拽战机　·　主技能：空格 / 右键 / 点击　·　子技能：q/Q / 中键 / 点击",
             18,
             (111, 147, 181),
             (WIDTH / 2, 580),
@@ -1356,6 +1435,13 @@ class NeonSortieApp:
     ) -> None:
         icon = self.assets.skill_icon(kind, color, size)
         rect = icon.get_rect(center=center)
+        hover_rect = pygame.Rect(
+            center.x - size * 0.58,
+            center.y - size * 0.58,
+            size * 1.16,
+            size * 1.42,
+        )
+        hovered = hover_rect.collidepoint(self.logical_mouse())
         ready = cooldown_remaining <= 0 and not unavailable
         progress = 1.0 if cooldown_remaining <= 0 else 1.0 - cooldown_remaining / max(0.1, cooldown_duration)
         dim = icon.copy()
@@ -1396,6 +1482,8 @@ class NeonSortieApp:
                 )
         else:
             pygame.draw.circle(surface, (*color, 90), center, size // 2 + 4, 2)
+        if hovered:
+            pygame.draw.circle(surface, (235, 252, 255), center, size // 2 + 8, 2)
 
         if active_remaining > 0:
             timer = f"{active_remaining:.1f}" if active_remaining < 10 else f"{math.ceil(active_remaining)}"
@@ -1418,6 +1506,13 @@ class NeonSortieApp:
             color if not unavailable else MUTED,
             (center.x, rect.bottom + 12),
             bold=True,
+        )
+        self.draw_text(
+            surface,
+            f"{key} / 点击",
+            10,
+            (124, 157, 185),
+            (center.x, rect.bottom + 29),
         )
 
     def _draw_warning(self, surface: pygame.Surface) -> None:

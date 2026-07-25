@@ -1,3 +1,3 @@
-"""《霓虹突击》Python/Pygame 独立复刻版。"""
+"""《雷霆战机》Python/Pygame 独立版。"""
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"

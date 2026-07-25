@@ -11,7 +11,7 @@ from neon_sortie.app import NeonSortieApp
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="《霓虹突击》Python/Pygame 独立复刻版")
+    parser = argparse.ArgumentParser(description="《雷霆战机》Python/Pygame 独立版")
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--smoke-test", action="store_true", help="运行无窗口冒烟测试")
     parser.add_argument("--visual-qa", action="store_true", help="自动生成界面验收截图")
@@ -34,15 +34,34 @@ def run_smoke_test() -> int:
             raise RuntimeError("主技能未能激活")
         if not app.activate_tactical_skill() or len(app.wingmen) != 2:
             raise RuntimeError("友军支援未能生成两架僚机")
+        support_verified = len(app.wingmen) == 2
         app.run(max_frames=120, fixed_dt=1 / 60)
         if app.player is None or app.player.main_cooldown <= 0:
             raise RuntimeError("技能冷却没有推进")
         if not app.player_bullets:
             raise RuntimeError("自动射击未生成玩家子弹")
+
+        app.selected_tactical = 2
+        app.start_run()
+        app.player.health = 60
+        expected_repair_health = min(app.player.spec.max_health, 90)
+        pygame.event.clear()
+        pygame.event.post(
+            pygame.event.Event(
+                pygame.KEYDOWN,
+                key=pygame.K_q,
+                unicode="Q",
+                scancode=pygame.KSCAN_Q,
+                mod=pygame.KMOD_SHIFT,
+            )
+        )
+        app.handle_events()
+        if app.player.health != expected_repair_health or app.player.tactical_cooldown != 38:
+            raise RuntimeError("Q/物理扫描码未能激活战地修复")
         print(
             "[SmokeTest] PASS "
-            f"state={app.state} enemies={len(app.enemies)} "
-            f"bullets={len(app.player_bullets)} wingmen={len(app.wingmen)}"
+            f"state={app.state} support={support_verified} "
+            f"repair_health={app.player.health:.0f} cooldown={app.player.tactical_cooldown:.0f}"
         )
         return 0
     finally:
