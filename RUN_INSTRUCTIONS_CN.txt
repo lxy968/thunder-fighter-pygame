@@ -1,0 +1,17 @@
+《霓虹突击》Python 版
+
+1. 请先完整解压整个 NeonSortiePython 文件夹。
+2. 双击“启动游戏.bat”或“NeonSortiePython.exe”开始游戏。
+3. 无需安装 Python、Pygame 或 Unity。
+
+操作：
+- 移动：WASD、方向键，或鼠标左键抓住战机拖拽。
+- 主技能：空格或鼠标右键。
+- 战术子技能：Q 或鼠标中键。
+- 暂停：Esc。
+
+注意：
+- 不要只复制 EXE；必须保留同目录的 _internal 文件夹。
+- 未签名程序首次启动时可能出现 Windows SmartScreen 提示。
+- 支持 Windows 10/11 64 位系统。
+- 高分存档位于 %APPDATA%\NeonSortiePython\save.json。
