@@ -1,4 +1,5 @@
 《雷霆战机》Python 版
+作者：lxy968
 
 1. 请先完整解压整个“雷霆战机”文件夹。
 2. 双击“启动游戏.bat”或“雷霆战机.exe”开始游戏。
@@ -11,7 +12,7 @@
 - 暂停：Esc。
 
 注意：
-- 不要只复制 EXE；必须保留同目录的 _internal 文件夹。
+- 请在完整解压后的游戏文件夹中运行。
 - 未签名程序首次启动时可能出现 Windows SmartScreen 提示。
 - 支持 Windows 10/11 64 位系统。
 - 高分存档位于 %APPDATA%\NeonSortiePython\save.json。

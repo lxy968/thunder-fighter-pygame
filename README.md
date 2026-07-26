@@ -2,6 +2,8 @@
 
 一款使用 Python 3.11 与 Pygame-CE 独立开发的纵版飞行射击游戏。项目包含完整中文界面、三架差异化战机、可选战术子技能、动态难度、精英敌机、三阶段 Boss、自动测试以及 Windows 独立发行包。
 
+作者：[@lxy968](https://github.com/lxy968)
+
 [下载最新 Windows 独立版](https://github.com/lxy968/thunder-fighter-pygame/releases/latest)
 
 ![战斗界面](docs/images/gameplay.png)
@@ -78,14 +80,11 @@ python -m venv .venv
 .\build_windows.ps1
 ```
 
-构建脚本会自动完成依赖安装、音效生成、测试、冒烟验证、PyInstaller 打包和 ZIP 压缩。最终生成：
+构建脚本会自动完成依赖安装、测试、运行验证和 Windows 版本打包。
 
 ```text
-dist/雷霆战机/雷霆战机.exe
 雷霆战机_Windows.zip
 ```
-
-发布时请发送完整 ZIP，不要只复制 EXE；PyInstaller 的 `--onedir` 构建还需要同目录中的 `_internal` 运行库和资源。
 
 ## 项目结构
 
