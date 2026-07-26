@@ -2,6 +2,8 @@
 
 一款使用 Python 3.11 与 Pygame-CE 独立开发的纵版飞行射击游戏。项目包含完整中文界面、三架差异化战机、可选战术子技能、动态难度、精英敌机、三阶段 Boss、自动测试以及 Windows 独立发行包。
 
+[下载最新 Windows 独立版](https://github.com/lxy968/thunder-fighter-pygame/releases/latest)
+
 ![战斗界面](docs/images/gameplay.png)
 
 ## 项目亮点
