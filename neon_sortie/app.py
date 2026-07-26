@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ctypes
 import json
 import math
 import os
@@ -289,6 +290,14 @@ class NeonSortieApp:
                     self.q_poll_latched = False
                 if getattr(event, "key", None) == pygame.K_SPACE:
                     self.space_poll_latched = False
+            elif event.type == pygame.TEXTINPUT:
+                if (
+                    self.state == "playing"
+                    and not self.q_poll_latched
+                    and "q" in str(getattr(event, "text", "")).casefold()
+                ):
+                    self.q_poll_latched = True
+                    self.request_tactical_skill()
             elif event.type == pygame.MOUSEBUTTONDOWN:
                 self._handle_mouse_down(event.button, self.logical_mouse(event.pos))
             elif event.type == pygame.MOUSEBUTTONUP:
@@ -362,9 +371,22 @@ class NeonSortieApp:
             self.space_poll_latched = False
             return
         pressed = pygame.key.get_pressed()
-        q_down = bool(pressed[pygame.K_q])
-        space_down = bool(pressed[pygame.K_SPACE])
+        q_down = bool(pressed[pygame.K_q]) or (
+            self.window_focused and self._windows_virtual_key_down(0x51)
+        )
+        space_down = bool(pressed[pygame.K_SPACE]) or (
+            self.window_focused and self._windows_virtual_key_down(0x20)
+        )
         self._apply_polled_skill_state(q_down, space_down)
+
+    @staticmethod
+    def _windows_virtual_key_down(virtual_key: int) -> bool:
+        if os.name != "nt":
+            return False
+        try:
+            return bool(ctypes.windll.user32.GetAsyncKeyState(virtual_key) & 0x8000)
+        except (AttributeError, OSError):
+            return False
 
     def _apply_polled_skill_state(self, q_down: bool, space_down: bool) -> None:
         if q_down and not self.q_poll_latched:
@@ -413,13 +435,13 @@ class NeonSortieApp:
                         self.player.dragging = False
                     self._button_sound()
                     self.state = "paused"
+                elif self.player and self.player.pos.distance_to(pos) <= self.drag_capture_radius:
+                    self.player.dragging = True
+                    self.player.drag_offset = self.player.pos - pos
                 elif pygame.Rect(1044, 570, 102, 132).collidepoint(pos):
                     self.request_tactical_skill()
                 elif pygame.Rect(1147, 565, 106, 137).collidepoint(pos):
                     self.request_main_skill()
-                elif self.player and self.player.pos.distance_to(pos) <= self.drag_capture_radius:
-                    self.player.dragging = True
-                    self.player.drag_offset = self.player.pos - pos
             elif button == 2:
                 self.request_tactical_skill()
             elif button == 3:

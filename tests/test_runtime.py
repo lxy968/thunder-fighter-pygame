@@ -94,6 +94,61 @@ def test_polled_q_and_clickable_skill_icon_activate_repair() -> None:
         app.close()
 
 
+def test_windows_virtual_q_fallback_activates_repair(monkeypatch) -> None:
+    app = NeonSortieApp(headless=True, save_enabled=False)
+    try:
+        app.selected_tactical = 2
+        app.start_run()
+        assert app.player is not None
+        app.player.health = 60
+        monkeypatch.setattr(
+            app,
+            "_windows_virtual_key_down",
+            lambda virtual_key: virtual_key == 0x51,
+        )
+        app._poll_skill_keys()
+        assert app.player.health == 90
+        assert app.player.tactical_cooldown == 38
+    finally:
+        app.close()
+
+
+def test_text_input_q_fallback_activates_repair() -> None:
+    app = NeonSortieApp(headless=True, save_enabled=False)
+    try:
+        app.selected_tactical = 2
+        app.start_run()
+        assert app.player is not None
+        app.player.health = 60
+        pygame.event.clear()
+        pygame.event.post(pygame.event.Event(pygame.TEXTINPUT, text="Q"))
+
+        app.handle_events()
+
+        assert app.player.health == 90
+        assert app.player.tactical_cooldown == 38
+    finally:
+        app.close()
+
+
+def test_player_drag_has_priority_when_overlapping_skill_icon() -> None:
+    app = NeonSortieApp(headless=True, save_enabled=False)
+    try:
+        app.selected_tactical = 2
+        app.start_run()
+        assert app.player is not None
+        app.player.health = 60
+        app.player.pos.update(1095, 625)
+
+        app._handle_mouse_down(1, pygame.Vector2(1095, 625))
+
+        assert app.player.dragging
+        assert app.player.health == 60
+        assert app.player.tactical_cooldown == 0
+    finally:
+        app.close()
+
+
 def test_repair_reports_full_health_and_cooldown_reasons() -> None:
     app = NeonSortieApp(headless=True, save_enabled=False)
     try:
