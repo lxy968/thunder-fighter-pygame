@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import math
 import random
-from dataclasses import dataclass
+from functools import lru_cache
+from dataclasses import dataclass, field
 
 import pygame
 
@@ -23,6 +24,33 @@ def circles_overlap(
     return first.distance_squared_to(second) <= total * total
 
 
+@lru_cache(maxsize=32)
+def pulse(color, radius, friendly):
+    """Precompute antialiased energy rounds. The solid disc is the collision radius."""
+    r = int(radius)
+    if friendly:
+        sprite = pygame.Surface((32, 58), pygame.SRCALPHA)
+        for span in range(14, 0, -1):
+            pygame.draw.ellipse(
+                sprite,
+                (*color, round(110 * (1 - span / 15) ** 2)),
+                (16 - span, 14 - span, 2 * span, 24 + 2 * span),
+            )
+        pygame.draw.line(sprite, color, (16, 12), (16, 33), 5)
+        pygame.draw.line(sprite, (238, 255, 255), (16, 12), (16, 31), 3)
+        return sprite
+    size = 3 * r + 6
+    core = 4 * size
+    sprite = pygame.Surface((core * 2, core * 2), pygame.SRCALPHA)
+    for j in range(core, 4 * r + 2, -1):
+        alpha = int(173 * ((core - j) / (core - 4 * r - 2)) ** 2.8)
+        pygame.draw.circle(sprite, (*color, alpha), (core, core), j)
+    pygame.draw.circle(sprite, (73, 18, 36, 196), (core, core), 4 * r + 3)
+    pygame.draw.circle(sprite, color, (core, core), 4 * r)
+    pygame.draw.circle(sprite, (255, 250, 217), (core, core), round(2.6 * r))
+    return pygame.transform.smoothscale(sprite, (2 * size, 2 * size))
+
+
 @dataclass
 class Bullet:
     pos: pygame.Vector2
@@ -33,12 +61,30 @@ class Bullet:
     color: tuple[int, int, int]
     alive: bool = True
     age: float = 0.0
+    grazed: bool = False
+    homing: bool = False
+    near: bool = False
+    previous: pygame.Vector2 = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.previous = self.pos.copy()
+
+    def track(self, dt: float, targets: list[pygame.Vector2]) -> None:
+        if not self.homing or not targets:
+            return
+        target = min(targets, key=self.pos.distance_squared_to)
+        delta = target - self.pos
+        if delta.length_squared():
+            angle = (self.vel.angle_to(delta) + 180) % 360 - 180
+            self.vel.rotate_ip(max(-490 * dt, min(490 * dt, angle)))
 
     def update(self, dt: float) -> None:
+        self.previous.update(self.pos)
         self.pos += self.vel * dt
         self.age += dt
         if (
-            self.pos.y < -70
+            self.age > 10
+            or self.pos.y < -70
             or self.pos.y > HEIGHT + 70
             or self.pos.x < -70
             or self.pos.x > WIDTH + 70
@@ -47,23 +93,14 @@ class Bullet:
 
     def draw(self, surface: pygame.Surface) -> None:
         x, y = int(self.pos.x), int(self.pos.y)
-        if self.friendly:
-            pygame.draw.ellipse(
-                surface,
-                (90, 238, 255),
-                pygame.Rect(x - 4, y - 14, 8, 28),
-            )
-            pygame.draw.ellipse(
-                surface,
-                (238, 255, 255),
-                pygame.Rect(x - 2, y - 10, 4, 17),
-            )
+        if self.homing:
+            tail = self.pos - self.vel.normalize() * 36
+            pygame.draw.line(surface, (255, 99, 27), tail, self.pos, 5)
+            pygame.draw.line(surface, (255, 232, 142), tail.lerp(self.pos, 0.4), self.pos, 3)
+            pygame.draw.circle(surface, (255, 252, 213), self.pos, 5)
         else:
-            glow = pygame.Surface((26, 26), pygame.SRCALPHA)
-            pygame.draw.circle(glow, (*self.color, 46), (13, 13), 12)
-            surface.blit(glow, (x - 13, y - 13))
-            pygame.draw.circle(surface, self.color, (x, y), max(3, int(self.radius)))
-            pygame.draw.circle(surface, (255, 224, 180), (x, y), max(1, int(self.radius * 0.4)))
+            art = pulse(self.color, self.radius, self.friendly)
+            surface.blit(art, art.get_rect(center=(x, y + 7 if self.friendly else y)))
 
 
 @dataclass
@@ -144,12 +181,7 @@ class Enemy:
             target = self.start_x + math.sin(self.age * 1.35 + self.start_x * 0.01) * 150
             self.pos.x += (target - self.pos.x) * min(1.0, dt * 3.2)
         elif self.spec.movement == "tracking":
-            self.pos.x += (
-                max(-1.0, min(1.0, (player_pos.x - self.pos.x) / 80.0))
-                * speed
-                * 0.42
-                * dt
-            )
+            self.pos.x += max(-1.0, min(1.0, (player_pos.x - self.pos.x) / 80.0)) * speed * 0.42 * dt
         self.pos.x = max(45, min(WIDTH - 45, self.pos.x))
 
         if self.pos.y > HEIGHT + 90:
@@ -194,10 +226,7 @@ class Enemy:
         direction = direction.normalize() if direction.length_squared() > 0.001 else pygame.Vector2(0, 1)
         if count <= 1:
             return [self._bullet(direction)]
-        return [
-            self._bullet(direction.rotate(-spread / 2 + spread * i / (count - 1)))
-            for i in range(count)
-        ]
+        return [self._bullet(direction.rotate(-spread / 2 + spread * i / (count - 1))) for i in range(count)]
 
     def _bullet(self, direction: pygame.Vector2) -> Bullet:
         return Bullet(
@@ -220,91 +249,155 @@ class Enemy:
         return False
 
 
-class Boss:
-    MAX_HEALTH = 36_000.0
+@dataclass
+class Rail:
+    """The guide, impact test and live beam share the same two endpoints."""
 
-    def __init__(self) -> None:
+    side: int
+    origin: pygame.Vector2
+    end: pygame.Vector2
+    age: float = 0.0
+    CHARGE = 1.18
+    FIRE = 0.46
+    HALF_WIDTH = 15
+
+    @property
+    def firing(self) -> bool:
+        return self.CHARGE <= self.age < self.CHARGE + self.FIRE
+
+    def hits(self, point: pygame.Vector2, radius: float) -> bool:
+        if not self.firing:
+            return False
+        axis = self.end - self.origin
+        along = max(0.0, min(1.0, (point - self.origin).dot(axis) / axis.length_squared()))
+        return circles_overlap(point, radius, self.origin + axis * along, self.HALF_WIDTH)
+
+
+class Boss:
+    MAX_HEALTH = 18000.0
+    DRILL_HEALTH = 6800.0
+    POD_HP = 380.0
+    TITLES = ("星芒扇阵", "涡旋星环", "交叉封锁")
+
+    def __init__(self, *, practice: bool = False) -> None:
         self.pos = pygame.Vector2(WIDTH / 2, -120)
-        self.health = self.MAX_HEALTH
+        self.max_health = self.DRILL_HEALTH if practice else self.MAX_HEALTH
+        self.health = self.max_health
+        self.pods = {-1: self.POD_HP, 1: self.POD_HP}
+        self.rails: list[Rail] = []
+        self.rail_delay = 3.2
+        self.just_locked = self.just_fired = False
+        self.motion = 0.0
         self.phase = 0
         self.phase_elapsed = 0.0
         self.entrance_elapsed = 0.0
         self.entering = True
-        self.shot_timer = 0.8
+        self.shot_timer = 0.32
         self.attack_sequence = 0
         self.summon_timer = 5.0
         self.transition_pause = 0.0
         self.flash = 0.0
-        self.radius = 75
+        self.radius = 59
         self.alive = True
+
+    def pod_position(self, side: int) -> pygame.Vector2:
+        return self.pos + pygame.Vector2(side * 138, 17)
+
+    def damage_pod(self, side: int, damage: float) -> bool:
+        if self.entering or not self.alive or not self.pods[side]:
+            return False
+        self.pods[side] = max(0, self.pods[side] - max(0, damage))
+        if self.pods[side] > 0:
+            return False
+        self.rails = [rail for rail in self.rails if rail.side != side]
+        return True
 
     @property
     def normalized_health(self) -> float:
-        return max(0.0, self.health / self.MAX_HEALTH)
+        return max(0.0, self.health / self.max_health)
 
-    def update(
-        self,
-        dt: float,
-        player_pos: pygame.Vector2,
-    ) -> tuple[list[Bullet], bool, int | None]:
+    def _lock_rails(self, player_pos: pygame.Vector2) -> None:
+        for side, hp in self.pods.items():
+            if hp <= 0:
+                continue
+            origin = self.pod_position(side)
+            # Bracket the current player position. Never retarget after locking.
+            aim = pygame.Vector2(player_pos.x + side * 56, max(origin.y + 200, player_pos.y))
+            end = origin + (aim - origin) * ((HEIGHT + 40 - origin.y) / (aim.y - origin.y))
+            self.rails.append(Rail(side, origin, end))
+        self.just_locked = bool(self.rails)
+        self.rail_delay = (5.6, 4.7, 3.8)[self.phase]
+
+    def update(self, dt: float, player_pos: pygame.Vector2) -> tuple[list[Bullet], bool, int | None]:
+        self.just_locked = self.just_fired = False
         if not self.alive:
             return [], False, None
         self.flash = max(0.0, self.flash - dt)
         if self.entering:
             self.entrance_elapsed += dt
             t = min(1.0, self.entrance_elapsed / 1.8)
-            eased = 1.0 - (1.0 - t) ** 3
-            self.pos.y = -120 + (112 + 120) * eased
-            if t >= 1.0:
-                self.entering = False
+            self.pos.y = -120 + 322 * (1 - (1 - t) ** 3)
+            self.entering = t < 1
             return [], False, None
 
-        previous_phase = self.phase
-        if self.normalized_health <= 0.33:
-            self.phase = 2
-        elif self.normalized_health <= 0.66:
-            self.phase = 1
-        else:
-            self.phase = 0
-        changed = self.phase + 1 if self.phase != previous_phase else None
-        if changed:
+        phase = int(self.normalized_health <= 0.66) + int(self.normalized_health <= 0.33)
+        if phase != self.phase:
+            self.phase = phase
             self.phase_elapsed = 0.0
             self.attack_sequence = 0
-            self.transition_pause = 0.75
+            self.transition_pause = 1.0
+            self.shot_timer = 0.1
+            self.rails.clear()
+            self.rail_delay = 3.4
+            return [], False, phase + 1
 
-        configs = (
-            (1.05, 330.0, 14.0, 1.8),
-            (0.68, 390.0, 16.0, 2.6),
-            (0.46, 450.0, 18.0, 3.2),
-        )
-        fire_interval, speed, damage, lateral = configs[self.phase]
-        self.phase_elapsed += dt
-        self.pos.x = WIDTH / 2 + math.sin(self.phase_elapsed * lateral * 0.55) * (WIDTH / 2 - 150)
         self.transition_pause = max(0.0, self.transition_pause - dt)
         if self.transition_pause > 0:
-            return [], False, changed
+            return [], False, None
+        self.phase_elapsed += dt
+        self.rail_delay -= dt
+        if self.rails:
+            for rail in self.rails:
+                charging = not rail.firing
+                rail.age += dt
+                if charging and rail.firing:
+                    self.just_fired = True
+            self.rails = [r for r in self.rails if r.age < r.CHARGE + r.FIRE]
+        elif self.rail_delay <= 0:
+            self._lock_rails(player_pos)
+        else:
+            # Only the movement clock stops during a lock. Keep it continuous across phases.
+            self.motion += dt * (0.62 + 0.14 * phase)
+            self.pos.update(640 + math.sin(self.motion) * 295, 189 + 13 * math.cos(self.motion * 2))
 
         bullets: list[Bullet] = []
         self.shot_timer -= dt
         if self.shot_timer <= 0:
-            self.shot_timer = fire_interval
-            aim = player_pos - self.pos
-            aim = aim.normalize() if aim.length_squared() > 0.001 else pygame.Vector2(0, 1)
-            if self.phase == 0:
-                if self.attack_sequence % 2 == 0:
-                    bullets.extend(self._arc(aim, 7, 52, speed, damage))
-                else:
-                    bullets.extend(self._arc(pygame.Vector2(0, 1), 5, 78, speed, damage))
-            elif self.phase == 1:
-                if self.attack_sequence % 3 == 0:
-                    bullets.extend(self._radial(8, self.attack_sequence * 11, speed, damage))
-                else:
-                    bullets.extend(self._arc(aim, 5, 34, speed, damage))
+            self.shot_timer += (0.68, 0.25, 0.42)[phase]
+            n = self.attack_sequence
+            base = self.pos + (0, 51)
+            aim = player_pos - base
+            aim = aim.normalize() if aim.length_squared() else pygame.Vector2(0, 1)
+            if phase == 0:
+                # Alternating gaps between the two fans.
+                for i in range(-8, 9):
+                    direction = pygame.Vector2(0, 1).rotate(i * 10 + (n % 2) * 5)
+                    bullets.append(self._bullet(base, direction, 208, 10))
+                if n % 3 == 2:
+                    bullets.extend(self._fan(base, aim, 3, 17, 310))
+            elif phase == 1:
+                for i in range(9):
+                    direction = pygame.Vector2(0, 1).rotate(i * 40 + n * 9)
+                    bullets.append(self._bullet(base, direction, 214, 11))
+                if n % 5 == 0:
+                    bullets.extend(self._fan(base, aim, 3, 24, 315))
             else:
-                if self.attack_sequence % 2 == 0:
-                    bullets.extend(self._radial(10, self.phase_elapsed * 42, speed, damage))
-                else:
-                    bullets.extend(self._arc(aim, 5, 26, speed, damage))
+                for side in (-1, 1):
+                    nozzle = self.pos + (side * 53, 24)
+                    axis = pygame.Vector2(0, 1).rotate(side * (24 + 19 * math.sin(n * 0.65)))
+                    bullets.extend(self._fan(nozzle, axis, 7, 86, 226 + (n % 2) * 33))
+                if n % 4 == 0:
+                    bullets.extend(self._fan(base, aim, 3, 30, 330))
             self.attack_sequence += 1
 
         summon = False
@@ -313,51 +406,28 @@ class Boss:
             if self.summon_timer <= 0:
                 self.summon_timer = 10.0
                 summon = True
-        return bullets, summon, changed
+        return bullets, summon, None
 
-    def _arc(
-        self,
-        direction: pygame.Vector2,
-        count: int,
-        spread: float,
-        speed: float,
-        damage: float,
-    ) -> list[Bullet]:
+    def _fan(self, pos, direction, count, spread, speed) -> list[Bullet]:
         return [
-            self._bullet(direction.rotate(-spread / 2 + spread * i / max(1, count - 1)), speed, damage)
+            self._bullet(
+                pos, direction.rotate(-spread / 2 + spread * i / (count - 1)), speed, 12, (255, 146, 51)
+            )
             for i in range(count)
         ]
 
-    def _radial(
-        self,
-        count: int,
-        offset: float,
-        speed: float,
-        damage: float,
-    ) -> list[Bullet]:
-        return [
-            self._bullet(pygame.Vector2(0, 1).rotate(offset + i * 360 / count), speed, damage)
-            for i in range(count)
-        ]
-
-    def _bullet(self, direction: pygame.Vector2, speed: float, damage: float) -> Bullet:
-        return Bullet(
-            self.pos + pygame.Vector2(0, 48),
-            direction * speed,
-            damage,
-            False,
-            7,
-            (255, 50, 40) if self.phase != 1 else (255, 80, 210),
-        )
+    def _bullet(self, pos, direction, speed, damage, color=None) -> Bullet:
+        tint = color or ((255, 54, 97) if self.phase != 1 else (222, 83, 255))
+        return Bullet(pos.copy(), direction * speed, damage, False, 6, tint)
 
     def take_damage(self, amount: float) -> bool:
         if not self.alive or self.entering:
             return False
-        self.health -= max(0.0, amount)
+        self.health = max(0.0, self.health - max(0.0, amount))
         self.flash = 0.06
-        if self.health <= 0:
-            self.health = 0
+        if self.health == 0:
             self.alive = False
+            self.rails.clear()
             return True
         return False
 
