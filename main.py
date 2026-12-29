@@ -75,13 +75,12 @@ def run_visual_qa(output_dir: str) -> int:
 
     def capture(game: NeonSortieApp, frame: int) -> None:
         if frame == 3:
-            game.state = "selection"
-            game.selected_aircraft = 1
-            game.selected_tactical = 0
-            game.selected_intensity = 1
+            pygame.image.save(game.canvas, target / "00-menu.png")
+            for key in (pygame.K_RETURN, pygame.K_RIGHT):
+                pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=key))
         elif frame == 8:
             pygame.image.save(game.canvas, target / "01-selection.png")
-            game.start_run()
+            pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN))
         elif frame == 14:
             pygame.image.save(game.canvas, target / "02-skills-ready.png")
             game.activate_main_skill()
@@ -91,15 +90,21 @@ def run_visual_qa(output_dir: str) -> int:
             pygame.image.save(game.canvas, target / "03-laser-warning.png")
         elif frame == 205:
             pygame.image.save(game.canvas, target / "04-skill-cooldown.png")
+            pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE))
+        elif frame == 208:
+            assert game.state == "paused"
+            pygame.image.save(game.canvas, target / "05-pause.png")
             game.running = False
 
     try:
         app.run(max_frames=240, fixed_dt=1 / 60, frame_callback=capture)
         required = (
+            "00-menu.png",
             "01-selection.png",
             "02-skills-ready.png",
             "03-laser-warning.png",
             "04-skill-cooldown.png",
+            "05-pause.png",
         )
         for name in required:
             path = target / name
