@@ -1,107 +1,83 @@
-# 雷霆战机（Thunder Fighter）
+# 雷霆战机 · 黑曜星环
 
-一款使用 Python 3.11 与 Pygame-CE 独立开发的纵版飞行射击游戏。项目包含完整中文界面、三架差异化战机、可选战术子技能、动态难度、精英敌机、三阶段 Boss、自动测试以及 Windows 独立发行包。
+三分钟穿过七波敌机，迎战双轨道炮母舰「黑曜核心」。贴着弹幕飞能为主炮蓄能，抢攻炮组能切断正在锁定的射线。你也可以赌一次近距离齐射，直接打穿核心。
 
-作者：[@lxy968](https://github.com/lxy968)
+**Python + Pygame-CE　/　中文界面　/　单人离线　/　1.3.0 源码版**　作者 [@lxy968](https://github.com/lxy968)
 
-[下载最新 Windows 独立版](https://github.com/lxy968/thunder-fighter-pygame/releases/latest)
+![神盾战机飞过轨道日出](docs/images/menu.png)
 
-![战斗界面](docs/images/gameplay.png)
+## 先试一局
 
-## 项目亮点
+在安装了 Python 3.11 或 3.12 的 Windows 电脑上，完整解压后双击 `run_game.bat`。首次启动会在项目的 `.venv` 中安装 Pygame-CE，需要联网。后续可以离线玩。
 
-- 完整的主菜单、战机选择、战斗、暂停与胜负结算流程
-- 神盾、彗星、堡垒三架属性和主技能不同的战机
-- 友军支援、紧急无敌、战地修复三种可选战术子技能
-- 基于时间平滑增长的动态难度与七段敌机波次
-- 97 秒红色大波预警、180 秒三阶段“黑曜核心”Boss 战
-- 圆形技能图标、内部读秒、冷却填充与就绪高亮
-- 支持键盘、鼠标拖拽、技能图标点击和 Windows 按键兼容检测
-- 图片、字体和音效缓存，高分本地存档
-- pytest 自动测试与 PyInstaller Windows 打包流程
+也可在独立 Python 环境内手动启动。项目已带中文字体，游戏不需要额外安装 Blender。
 
-## 游戏截图
+```sh
+python -m pip install -r requirements-game.txt
+python main.py
+```
 
-| 技能就绪 | 激光与大波预警 |
+- 按 **B** 直接挑战首领。演习配有三级火力和三条弹道，首领耐久较低，演习成绩单独结算。
+- 按 **Enter** 配置战机。左右选机，数字 1、2、3 分别选择支援、无敌或修复，上下调整强度。再按 Enter 进入正式关卡，也可按 B 带着新配置去演习。
+- 第一次推荐选「堡垒」配「战地修复」。先向右移动瞄准右舷炮组，看到锁定线后移到空隙，按住 Shift 收束火力。耐久下降时按 Q 修复。
+
+| 彗星与友军支援 | 堡垒与战地修复 |
 | --- | --- |
-| ![技能就绪](docs/images/skills-ready.png) | ![激光与大波预警](docs/images/laser-warning.png) |
+| ![彗星](docs/images/selection.png) | ![堡垒](docs/images/loadout.png) |
 
-## 操作方式
+## 飞行手册
 
-| 功能 | 操作 |
+| 操作 | 效果 |
 | --- | --- |
-| 移动 | `WASD`、方向键，或鼠标左键抓住战机拖拽 |
-| 主技能 | `空格`、鼠标右键，或左键点击主技能图标 |
-| 战术子技能 | `q`、`Q`、鼠标中键，或左键点击子技能图标 |
-| 暂停/继续 | `Esc` |
+| WASD、方向键、左键拖拽战机 | 移动，主炮自动射击 |
+| 按住 Shift | 减速并收束火力，敌弹和射线的判定半径由 14 缩到 7，撞机仍按机体计算 |
+| 空格、右键或点击主技能 | 神盾清弹，彗星发射激光，堡垒开启火力过载 |
+| Q、中键或点击战术图标 | 发动选定的战术技能 |
+| 数字 1、2、3 或点击改装卡 | 在改装界面装配模块 |
+| Esc | 暂停或继续，切出窗口后需手动继续 |
+| 战报界面的 Enter / Esc | 以当前配置重试 / 返回机库 |
 
-鼠标点击战机外部不会瞬移；拖拽过程中会保持初始抓取偏移。战机与右下角技能图标重叠时，点击会优先抓取战机。
+**擦弹与雷暴**　敌弹擦过外圈并安全离开，得 50 分。每颗弹只计一次，直接受击和无敌期间不计。蓄满五格触发四秒雷暴，额外增加两条弹道，射速提高 50%。雷暴期间仍能得分，结束后重新蓄能。
 
-## 技术架构
+**战场改装**　正式关卡累计击落 10、40、85 架时暂停战斗。双轨翼炮增加一条弹道并提高基础火力，猎星飞弹成对自动追踪，回流装甲立即修复 30 点耐久并在擦弹时回血。三次机会都可以选同一项，效果只在当局保留。
 
-| 模块 | 职责 |
+| 击落 10 架后的首次改装 | 第七波与自动追踪弹 |
 | --- | --- |
-| `main.py` | 程序入口、命令行参数、冒烟测试与视觉验收 |
-| `neon_sortie/app.py` | 游戏主循环、状态管理、输入、界面、战斗和技能系统 |
-| `neon_sortie/entities.py` | 子弹、敌机、Boss、僚机、掉落物和粒子对象 |
-| `neon_sortie/balance.py` | 战机、技能、敌人、波次与动态难度参数 |
-| `neon_sortie/assets.py` | 图片、字体、音效加载与缓存 |
-| `tests/` | 数值平衡、输入、技能、拖拽和运行流程测试 |
+| ![三种改装选项](docs/images/upgrade.png) | ![战斗](docs/images/gameplay.png) |
 
-游戏使用基于 `delta time` 的移动更新和圆形碰撞检测。难度参数随战斗时间平滑变化，Boss 会根据剩余生命值切换攻击阶段；聚能激光对 Boss 设有伤害上限，避免瞬间击杀。
+![双轨道炮锁定后的预警](docs/images/boss.png)
 
-## 从源码运行
+**首领战**　正式关卡第 180 秒发出预警。母舰先展开交错扇阵，随后切换旋转星环，最后从两侧发射交叉弹幕。两舷炮组锁定后不再追踪，1.18 秒后发射。摧毁单侧炮组得 750 分，同时取消这一侧的射线。击破核心即可过关。
 
-环境要求：
+| 单侧轨道炮发射 | 第二阶段涡旋星环 |
+| --- | --- |
+| ![右炮已被击毁](docs/images/beam.png) | ![紫色旋转弹幕](docs/images/spiral.png) |
+| ![第三阶段交叉弹幕](docs/images/crossfire.png) | ![正式关卡结算](docs/images/report.png) |
 
-- Windows 10/11 64 位
-- Python 3.11
+飞行战报记录时间、击落数、最高连击和擦弹数。受伤或 2.4 秒未击落敌机会中断连击。正式关卡最高分保存到 Windows 的 `%APPDATA%\NeonSortiePython\save.json` 或其他系统的 `~/NeonSortiePython/save.json`。
 
-```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe main.py
+## 代码与验证
+
+- `neon_sortie/app.py` 管理场景、输入与战斗。相对轨迹检测能在拖拽时捕捉掠过机心的敌弹。镜头和粒子各用独立的随机序列。
+- `neon_sortie/entities.py` 负责移动、弹幕、追踪弹与首领。锁定线、伤害判定与发射光束共用同一对端点。
+- `neon_sortie/arcade.py` 绘制机库、战场仪表、改装与母舰。`balance.py` 保存战机属性和七个波次的节奏。
+- `tools/render_airframes.py` 使用 Blender 的物理渲染器，把现成的 3D 模型渲染成机库展示和战斗视图。游戏加载随包提供的透明 PNG。模型包内附渲染命令和原始资源出处。
+
+```sh
+python -m pip install -r requirements.txt
+python -m pytest -q
+python main.py --smoke-test
+python main.py --visual-qa
+python -m tools.campaign_replay
+python -m tools.sortie_demo
 ```
 
-已经完成环境准备时，也可以直接双击 `run_game.bat`。
+两条回放均从主菜单模拟键盘输入，关闭存档写入，截图保存于 `qa-output/`。安装 FFmpeg 后可用 `python -m tools.sortie_demo --video` 导出带游戏音效的首领演习视频。无显示器环境可设置 SDL_VIDEODRIVER 和 SDL_AUDIODRIVER 为 dummy。更多细节见[验收记录](docs/QA.md)。
 
-## 自动测试
+在 Windows 的项目目录运行 PowerShell 脚本 `.\build_windows.ps1` 可执行测试并构建 PyInstaller 发行包。当前源码包不包含预编译程序。
 
-```powershell
-.\.venv\Scripts\python.exe -m pytest tests -q
-.\.venv\Scripts\python.exe main.py --smoke-test
-```
+## 资源说明
 
-当前版本包含 14 项自动测试，覆盖战机技能差异、难度曲线、波次、激光限伤、q/Q 输入、回血、无敌、技能图标点击、图标区域拖拽和 Boss 流程。
+本项目用于课程设计、学习和个人作品展示。战机采用 Mint 已发布的九款 CC0 模型，环境光来自 Poly Haven。主菜单与关卡背景使用 NASA 国际空间站摄影。图标来自 Lucide，中文字体由 Noto Sans SC 子集化得到，英文字标使用 Barlow Condensed。各素材的作者、用途、原始链接和授权范围见[美术来源与许可](assets/CREDITS.md)。
 
-## 构建 Windows 版本
-
-```powershell
-.\build_windows.ps1
-```
-
-构建脚本会自动完成依赖安装、测试、运行验证和 Windows 版本打包。
-
-```text
-雷霆战机_Windows.zip
-```
-
-## 项目结构
-
-```text
-.
-├─ assets/                 # 战机图片与程序生成音效
-├─ neon_sortie/            # 游戏核心代码
-├─ tests/                  # pytest 自动测试
-├─ tools/                  # 音效生成工具
-├─ main.py                 # 程序入口
-├─ requirements.txt        # Python 依赖
-├─ run_game.bat            # 源码版快捷启动
-└─ build_windows.ps1       # Windows 自动构建脚本
-```
-
-最高分存档位于 `%APPDATA%\NeonSortiePython\save.json`。
-
-## 许可与资源说明
-
-本项目目前用于课程设计、学习和个人作品展示。项目音效由 `tools/generate_audio.py` 程序生成；美术资源在二次分发或商用前需要单独确认授权范围。
+界面评估参考了《皇牌空战 7》的机体展示、《Sky Force Reloaded》的机型选择和《CYGNI》的弹幕辨识。游戏沿用本项目原有战斗系统、事件循环和音效。

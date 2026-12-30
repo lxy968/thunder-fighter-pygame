@@ -1,18 +1,22 @@
-《雷霆战机》Python 版
-作者：lxy968
+雷霆战机 · 黑曜星环    1.3.0
+作者 lxy968
 
-1. 请先完整解压整个“雷霆战机”文件夹。
-2. 双击“启动游戏.bat”或“雷霆战机.exe”开始游戏。
-3. 无需安装 Python、Pygame 或 Unity。
+请先完整解压文件夹。
 
-操作：
-- 移动：WASD、方向键，或鼠标左键抓住战机拖拽。
-- 主技能：空格、鼠标右键，或左键点击主技能图标。
-- 战术子技能：q、Q、鼠标中键，或左键点击子技能图标。
-- 暂停：Esc。
+源码包
+装有 Python 3.11 或 3.12 的 Windows 电脑可双击 run_game.bat。
+首次启动会联网安装 Pygame-CE 到当前文件夹的 .venv，之后可离线运行。
+其他平台请参照 README.md，安装 requirements-game.txt 中的依赖后运行 python main.py。
 
-注意：
-- 请在完整解压后的游戏文件夹中运行。
-- 未签名程序首次启动时可能出现 Windows SmartScreen 提示。
-- 支持 Windows 10/11 64 位系统。
-- 高分存档位于 %APPDATA%\NeonSortiePython\save.json。
+自行构建的 Windows 发行包
+若文件夹中已有雷霆战机.exe，可直接双击它或启动游戏.bat，无需 Python。
+
+在机库按 B 可直接演习。按 Enter 选机，左右切换，1 到 3 选战术，上下调整强度。
+Enter 开始正式关卡，B 使用同样配置进入首领演习。
+WASD、方向键或拖拽战机移动，自动射击。
+按住 Shift 精确闪避，五次擦弹触发四秒雷暴。
+空格或右键使用主技能，Q 或中键使用战术技能。
+改装时按 1、2、3 或点击卡片。Esc 暂停，结算后 Enter 重试。
+正式关卡最高分保存于 %APPDATA%\NeonSortiePython\save.json。
+
+美术与字体授权详见 assets/CREDITS.md 或发行包附带的 CREDITS.md。

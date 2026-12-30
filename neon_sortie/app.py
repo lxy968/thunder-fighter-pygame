@@ -12,6 +12,8 @@ from typing import Callable
 import pygame
 
 from .assets import AssetBank, SoundBank
+from . import arcade
+from .presentation import laser_column, ring
 from .balance import (
     AIRCRAFT,
     BOSS_TIME,
@@ -20,7 +22,6 @@ from .balance import (
     TACTICAL_SKILLS,
     WAVES,
     AircraftSpec,
-    TacticalSpec,
     WaveSpec,
     active_wave,
     difficulty_at,
@@ -86,6 +87,17 @@ class PlayerState:
         self.laser_boss_applied = 0.0
         self.dragging = False
         self.drag_offset = pygame.Vector2()
+        self.focus = False
+        self.grazes = 0
+        self.charge = 0
+        self.surge = 0.0
+        self.mods = [0, 0, 0]
+        self.missile_timer = 0.0
+        self.old_pos = self.pos.copy()
+
+    @property
+    def core_radius(self) -> int:
+        return 7 if self.focus else 14
 
     @property
     def health_normalized(self) -> float:
@@ -93,7 +105,7 @@ class PlayerState:
 
     @property
     def damage_upgrade_multiplier(self) -> float:
-        return 1.0 + self.damage_level * 0.12
+        return 1.0 + self.damage_level * 0.12 + self.mods[0] * 0.08
 
     @property
     def move_multiplier(self) -> float:
@@ -101,7 +113,7 @@ class PlayerState:
 
     @property
     def projectile_count(self) -> int:
-        return 1 + self.projectile_level
+        return 1 + self.projectile_level + self.mods[0] + (2 if self.surge > 0 else 0)
 
     @property
     def main_ready(self) -> bool:
@@ -112,6 +124,8 @@ class PlayerState:
         return self.tactical_cooldown <= 0
 
     def update_timers(self, dt: float) -> None:
+        self.surge = max(0.0, self.surge - dt)
+        self.missile_timer = max(0.0, self.missile_timer - dt)
         self.main_cooldown = max(0.0, self.main_cooldown - dt)
         self.main_active = max(0.0, self.main_active - dt)
         self.tactical_cooldown = max(0.0, self.tactical_cooldown - dt)
@@ -125,14 +139,11 @@ class PlayerState:
         if self.fire_timer > 0:
             return []
         overdrive = self.spec.skill_type == "overdrive" and self.main_active > 0
-        self.fire_timer = 0.16 / (1.4 if overdrive else 1.0)
+        self.fire_timer = 0.14 / (1.4 if overdrive else 1.0) / (1.5 if self.surge else 1.0)
         count = self.projectile_count
-        spread = 0.0 if count <= 1 else 18.0
+        spread = 4.0 if self.focus else min(32, 7 * (count - 1))
         damage = (
-            11.0
-            * self.spec.damage_multiplier
-            * self.damage_upgrade_multiplier
-            * (1.25 if overdrive else 1.0)
+            11.0 * self.spec.damage_multiplier * self.damage_upgrade_multiplier * (1.25 if overdrive else 1.0)
         )
         bullets: list[Bullet] = []
         for index in range(count):
@@ -146,9 +157,23 @@ class PlayerState:
                     damage,
                     True,
                     5,
-                    CYAN,
+                    (255, 195, 71) if self.surge else CYAN,
                 )
             )
+        if self.mods[1] and self.missile_timer <= 0:
+            self.missile_timer = 1.2 / self.mods[1]
+            for side in (-1, 1):
+                bullets.append(
+                    Bullet(
+                        self.pos + (side * 28, 0),
+                        pygame.Vector2(side * 380, -410),
+                        32,
+                        True,
+                        6,
+                        (255, 184, 80),
+                        homing=True,
+                    )
+                )
         return bullets
 
 
@@ -165,7 +190,7 @@ class NeonSortieApp:
             os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
         pygame.mixer.pre_init(22_050, -16, 1, 256)
         pygame.init()
-        pygame.display.set_caption("雷霆战机 · Python版")
+        pygame.display.set_caption("雷霆战机 · 黑曜星环")
         flags = 0 if headless else pygame.RESIZABLE
         self.screen = pygame.display.set_mode((WIDTH, HEIGHT), flags)
         self.canvas = pygame.Surface((WIDTH, HEIGHT)).convert()
@@ -184,6 +209,7 @@ class NeonSortieApp:
         self.high_score = self._load_high_score()
         self.elapsed = 0.0
         self.result_victory = False
+        self.breakup_age = 0.0
         self.toast = Toast()
         self.warning = WarningState()
         self.shake_remaining = 0.0
@@ -192,7 +218,7 @@ class NeonSortieApp:
         self.boss_sequence_started = False
         self.boss_spawn_delay = 0.0
         self.pressure_warning_shown = False
-        self.next_spawn_time = 0.8
+        self.next_spawn_time = 0.25
         self.current_wave_index = -1
         self.spawned_in_wave = 0
         self.next_elite_index = 0
@@ -213,6 +239,19 @@ class NeonSortieApp:
         self.window_focused = True
         self._viewport = pygame.Rect(0, 0, WIDTH, HEIGHT)
         self.stars = self._create_stars()
+        self.hangar = arcade.Hangar(self)
+        self.practice = False
+        self.world = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        self.seconds = 0.0
+        self.laser = laser_column(HEIGHT)
+        self.fx_rng = random.Random(seed + 37)
+        self.camera_seed = seed + 73
+        self.destroyed = 0
+        self.best_streak = 0
+        self.new_record = False
+        self.streak = 0
+        self.streak_time = 0.0
+        self.impact_rings: list[tuple[pygame.Vector2, tuple[int, int, int], float, float, float]] = []
 
     def _create_stars(self) -> list[list[float]]:
         stars: list[list[float]] = []
@@ -308,10 +347,8 @@ class NeonSortieApp:
                 if self.player:
                     self.player.dragging = False
                 if self.state == "playing":
-                    self.show_toast("游戏窗口已失去键盘焦点，请点击窗口继续")
+                    self.state = "paused"
             elif event.type == getattr(pygame, "WINDOWFOCUSGAINED", -1):
-                if not self.window_focused and self.state == "playing":
-                    self.show_toast("键盘焦点已恢复")
                 self.window_focused = True
 
     @staticmethod
@@ -319,15 +356,18 @@ class NeonSortieApp:
         key = getattr(event, "key", None)
         unicode_value = str(getattr(event, "unicode", "") or "").casefold()
         scancode = getattr(event, "scancode", None)
-        return (
-            key == pygame.K_q
-            or unicode_value == "q"
-            or scancode == getattr(pygame, "KSCAN_Q", 20)
-        )
+        return key == pygame.K_q or unicode_value == "q" or scancode == getattr(pygame, "KSCAN_Q", 20)
 
     def _handle_key_down(self, event: pygame.event.Event) -> None:
         key = getattr(event, "key", None)
         tactical_requested = self._is_tactical_key_event(event)
+        if self.state in ("menu", "selection") and key == pygame.K_b:
+            self.start_run(practice=True)
+            return
+        if self.state == "upgrade":
+            if key in (pygame.K_1, pygame.K_2, pygame.K_3):
+                self._fit_module(key - pygame.K_1)
+            return
         if self.state == "menu":
             if key in (pygame.K_RETURN, pygame.K_SPACE):
                 self._button_sound()
@@ -341,10 +381,18 @@ class NeonSortieApp:
             elif key in (pygame.K_RETURN, pygame.K_SPACE):
                 self._button_sound()
                 self.start_run()
+                self.space_poll_latched = key == pygame.K_SPACE
             elif key == pygame.K_LEFT:
                 self.selected_aircraft = (self.selected_aircraft - 1) % len(AIRCRAFT)
             elif key == pygame.K_RIGHT:
                 self.selected_aircraft = (self.selected_aircraft + 1) % len(AIRCRAFT)
+            elif key in (pygame.K_1, pygame.K_2, pygame.K_3):
+                self.selected_tactical = key - pygame.K_1
+            elif key in (pygame.K_UP, pygame.K_DOWN):
+                delta = 1 if key == pygame.K_UP else -1
+                self.selected_intensity = (self.selected_intensity + delta) % len(
+                    TACTICAL_SKILLS[self.selected_tactical].tiers
+                )
         elif self.state == "playing":
             if key == pygame.K_ESCAPE:
                 if self.player:
@@ -357,11 +405,12 @@ class NeonSortieApp:
                 self.q_poll_latched = True
                 self.request_tactical_skill()
         elif self.state == "paused":
-            if key == pygame.K_ESCAPE:
+            if key == pygame.K_ESCAPE and self.window_focused:
                 self.state = "playing"
         elif self.state == "result":
             if key in (pygame.K_RETURN, pygame.K_SPACE):
-                self.start_run()
+                self.start_run(practice=self.practice)
+                self.space_poll_latched = key == pygame.K_SPACE
             elif key == pygame.K_ESCAPE:
                 self.state = "menu"
 
@@ -371,9 +420,7 @@ class NeonSortieApp:
             self.space_poll_latched = False
             return
         pressed = pygame.key.get_pressed()
-        q_down = bool(pressed[pygame.K_q]) or (
-            self.window_focused and self._windows_virtual_key_down(0x51)
-        )
+        q_down = bool(pressed[pygame.K_q]) or (self.window_focused and self._windows_virtual_key_down(0x51))
         space_down = bool(pressed[pygame.K_SPACE]) or (
             self.window_focused and self._windows_virtual_key_down(0x20)
         )
@@ -403,34 +450,44 @@ class NeonSortieApp:
 
     def _handle_mouse_down(self, button: int, pos: pygame.Vector2) -> None:
         if self.state == "menu" and button == 1:
-            if pygame.Rect(455, 350, 370, 78).collidepoint(pos):
+            if arcade.START.collidepoint(pos):
                 self._button_sound()
                 self.state = "selection"
-            elif pygame.Rect(530, 450, 220, 58).collidepoint(pos):
+            elif arcade.DRILL.collidepoint(pos):
+                self.start_run(practice=True)
+            elif arcade.EXIT.collidepoint(pos):
                 self.running = False
+        elif self.state == "upgrade" and button == 1:
+            for i, rect in enumerate(arcade.CHOICES):
+                if rect.collidepoint(pos):
+                    self._fit_module(i)
+                    return
         elif self.state == "selection" and button == 1:
+            if arcade.PRACTICE.collidepoint(pos):
+                self.start_run(practice=True)
+                return
             for index in range(3):
-                if pygame.Rect(145 + index * 365, 98, 270, 72).collidepoint(pos):
+                if arcade.PLANES[index].collidepoint(pos):
                     self.selected_aircraft = index
                     self._button_sound()
                     return
-                if pygame.Rect(165 + index * 355, 435, 270, 48).collidepoint(pos):
+                if arcade.TACTICS[index].collidepoint(pos):
                     self.selected_tactical = index
                     self._button_sound()
                     return
-                if pygame.Rect(493 + index * 102, 568, 90, 36).collidepoint(pos):
+                if arcade.TIERS[index].collidepoint(pos):
                     self.selected_intensity = index
                     self._button_sound()
                     return
-            if pygame.Rect(694, 638, 230, 54).collidepoint(pos):
+            if arcade.LAUNCH.collidepoint(pos):
                 self._button_sound()
                 self.start_run()
-            elif pygame.Rect(365, 638, 200, 54).collidepoint(pos):
+            elif arcade.BACK.collidepoint(pos):
                 self._button_sound()
                 self.state = "menu"
         elif self.state == "playing":
             if button == 1:
-                if pygame.Rect(1206, 127, 54, 54).collidepoint(pos):
+                if arcade.PAUSE.collidepoint(pos):
                     if self.player:
                         self.player.dragging = False
                     self._button_sound()
@@ -438,31 +495,31 @@ class NeonSortieApp:
                 elif self.player and self.player.pos.distance_to(pos) <= self.drag_capture_radius:
                     self.player.dragging = True
                     self.player.drag_offset = self.player.pos - pos
-                elif pygame.Rect(1044, 570, 102, 132).collidepoint(pos):
+                elif arcade.CONTROLS[0].collidepoint(pos):
                     self.request_tactical_skill()
-                elif pygame.Rect(1147, 565, 106, 137).collidepoint(pos):
+                elif arcade.CONTROLS[1].collidepoint(pos):
                     self.request_main_skill()
             elif button == 2:
                 self.request_tactical_skill()
             elif button == 3:
                 self.request_main_skill()
-        elif self.state == "paused" and button == 1:
+        elif self.state == "paused" and self.window_focused and button == 1:
             if pygame.Rect(480, 330, 320, 64).collidepoint(pos):
                 self._button_sound()
                 self.state = "playing"
             elif pygame.Rect(480, 414, 320, 64).collidepoint(pos):
                 self._button_sound()
-                self.start_run()
+                self.start_run(practice=self.practice)
             elif pygame.Rect(480, 498, 320, 64).collidepoint(pos):
                 self._button_sound()
                 self.state = "menu"
             elif pygame.Rect(480, 604, 320, 24).collidepoint(pos):
                 self.sounds.set_volume((pos.x - 480) / 320)
         elif self.state == "result" and button == 1:
-            if pygame.Rect(480, 440, 320, 66).collidepoint(pos):
+            if arcade.RETRY.collidepoint(pos):
                 self._button_sound()
-                self.start_run()
-            elif pygame.Rect(480, 525, 320, 62).collidepoint(pos):
+                self.start_run(practice=self.practice)
+            elif arcade.LEAVE.collidepoint(pos):
                 self._button_sound()
                 self.state = "menu"
 
@@ -475,19 +532,21 @@ class NeonSortieApp:
         y = (screen_pos[1] - self._viewport.y) * HEIGHT / self._viewport.height
         return pygame.Vector2(x, y)
 
-    def start_run(self) -> None:
+    def start_run(self, *, practice: bool = False) -> None:
+        self.practice = practice
         self.state = "playing"
         self.player = PlayerState(AIRCRAFT[self.selected_aircraft])
         self.score = 0
         self.elapsed = 0.0
         self.result_victory = False
+        self.breakup_age = 0.0
         self.warning = WarningState()
         self.toast = Toast()
         self.boss = None
         self.boss_sequence_started = False
         self.boss_spawn_delay = 0.0
         self.pressure_warning_shown = False
-        self.next_spawn_time = 0.8
+        self.next_spawn_time = 0.25
         self.current_wave_index = -1
         self.spawned_in_wave = 0
         self.next_elite_index = 0
@@ -498,6 +557,13 @@ class NeonSortieApp:
         self.particles.clear()
         self.floating_texts.clear()
         self.wingmen.clear()
+        self.destroyed = 0
+        self.best_streak = 0
+        self.new_record = False
+        self.streak = 0
+        self.streak_time = 0.0
+        self.impact_rings.clear()
+        self.shake_remaining = 0.0
         self.kills_since_drop = 0
         self.seconds_since_drop = 0.0
         self.last_drop = ""
@@ -505,13 +571,44 @@ class NeonSortieApp:
         self.q_poll_latched = False
         self.space_poll_latched = False
 
+        if practice:
+            self.player.projectile_level = 2
+            self.player.damage_level = 3
+            self.player.speed_level = 1
+            self._begin_boss_sequence()
+            self.boss_spawn_delay = 0.75
+            self.warning.remaining = 0.75
+            self.warning.duration = 0.75
+
+    def _fit_module(self, index: int) -> None:
+        if not self.player or self.state != "upgrade" or not self.window_focused:
+            return
+        self.player.mods[index] += 1
+        if index == 2:
+            self.player.health = min(self.player.spec.max_health, self.player.health + 30)
+        self.player.hit_invulnerability = max(0.8, self.player.hit_invulnerability)
+        self.sounds.play("pickup", 0.75)
+        self.show_toast(f"已装配  /  {arcade.MODULES[index][0]}  Lv.{self.player.mods[index]}")
+        self.state = "playing"
+
     def update(self, dt: float) -> None:
+        if self.state in ("paused", "upgrade"):
+            return
+        self.seconds += dt
+        if self.state == "breakup":
+            self._update_breakup(dt)
+            return
+        if self.state == "result":
+            return
         self._update_stars(dt)
         if self.state != "playing" or self.player is None:
             return
 
         self._poll_skill_keys()
         self.elapsed += dt
+        self.streak_time = max(0.0, self.streak_time - dt)
+        if self.streak_time <= 0:
+            self.streak = 0
         self.player.update_timers(dt)
         self.toast.remaining = max(0.0, self.toast.remaining - dt)
         self.warning.remaining = max(0.0, self.warning.remaining - dt)
@@ -519,7 +616,7 @@ class NeonSortieApp:
         self.seconds_since_drop += dt
         self.shield_drop_cooldown = max(0.0, self.shield_drop_cooldown - dt)
 
-        if not self.pressure_warning_shown and 97.0 <= self.elapsed < BOSS_TIME:
+        if not self.practice and not self.pressure_warning_shown and 97.0 <= self.elapsed < BOSS_TIME:
             self.pressure_warning_shown = True
             self.show_warning("wave", 3.0)
             self.sounds.play("warning", 0.9)
@@ -534,6 +631,8 @@ class NeonSortieApp:
             self.sounds.play("player_shot", 0.18)
 
         self._update_skills(dt)
+        if self.state != "playing":
+            return
         self._update_spawning(dt)
         self._update_entities(dt)
         self._handle_collisions()
@@ -541,30 +640,39 @@ class NeonSortieApp:
 
         if self.player.health <= 0 and self.state == "playing":
             self.finish_run(False)
+        elif self.state == "playing" and not self.boss_sequence_started:
+            tier = sum(self.player.mods)
+            if tier < len(arcade.THRESHOLDS) and self.destroyed >= arcade.THRESHOLDS[tier]:
+                self.player.dragging = False
+                self.state = "upgrade"
+                self.sounds.play("pickup", 0.6)
 
     def _update_stars(self, dt: float) -> None:
         speed_multiplier = 1.0 if self.state == "playing" else 0.45
         for star in self.stars:
             star[1] += star[2] * dt * speed_multiplier
             if star[1] > HEIGHT + 10:
-                star[0] = self.rng.uniform(0, WIDTH)
+                star[0] = self.fx_rng.uniform(0, WIDTH)
                 star[1] = -10
 
     def _update_player_movement(self, dt: float) -> None:
         assert self.player is not None
+        self.player.old_pos = self.player.pos.copy()
+        keys = pygame.key.get_pressed()
+        self.player.focus = bool(keys[pygame.K_LSHIFT] or keys[pygame.K_RSHIFT])
         if self.player.dragging:
             if not pygame.mouse.get_pressed(3)[0]:
                 self.player.dragging = False
             else:
                 target = self.logical_mouse() + self.player.drag_offset
-                self.player.pos.update(target)
+                if self.player.focus:
+                    self.player.pos.move_towards_ip(target, dt * self.player.spec.move_speed * 0.44)
+                else:
+                    self.player.pos.update(target)
         else:
-            keys = pygame.key.get_pressed()
             direction = pygame.Vector2(
-                int(keys[pygame.K_d] or keys[pygame.K_RIGHT])
-                - int(keys[pygame.K_a] or keys[pygame.K_LEFT]),
-                int(keys[pygame.K_s] or keys[pygame.K_DOWN])
-                - int(keys[pygame.K_w] or keys[pygame.K_UP]),
+                int(keys[pygame.K_d] or keys[pygame.K_RIGHT]) - int(keys[pygame.K_a] or keys[pygame.K_LEFT]),
+                int(keys[pygame.K_s] or keys[pygame.K_DOWN]) - int(keys[pygame.K_w] or keys[pygame.K_UP]),
             )
             if direction.length_squared() > 1:
                 direction = direction.normalize()
@@ -572,11 +680,12 @@ class NeonSortieApp:
                 direction
                 * self.player.spec.move_speed
                 * self.player.move_multiplier
+                * (0.44 if self.player.focus else 1.0)
                 * dt
             )
         radius = self.player.spec.hit_radius
         self.player.pos.x = max(radius, min(WIDTH - radius, self.player.pos.x))
-        self.player.pos.y = max(65, min(HEIGHT - radius, self.player.pos.y))
+        self.player.pos.y = max(116, min(HEIGHT - radius, self.player.pos.y))
 
     def _update_skills(self, dt: float) -> None:
         assert self.player is not None
@@ -602,13 +711,19 @@ class NeonSortieApp:
                 killed = enemy.take_damage(damage * (0.85 if enemy.spec.elite else 1.0))
                 if killed:
                     self._enemy_killed(enemy)
+        if self.boss and self.boss.alive and not self.boss.entering:
+            for side, hp in self.boss.pods.items():
+                pos = self.boss.pod_position(side)
+                if hp and pos.y < self.player.pos.y and abs(pos.x - self.player.pos.x) <= beam_half_width + 25:
+                    self._damage_pod(side, damage)
         if (
             self.boss
             and self.boss.alive
             and not self.boss.entering
+            and self.boss.pos.y < self.player.pos.y
             and abs(self.boss.pos.x - self.player.pos.x) <= beam_half_width + 72
         ):
-            cap = laser_boss_damage_cap(self.boss.MAX_HEALTH)
+            cap = laser_boss_damage_cap(self.boss.max_health)
             remaining = max(0.0, cap - self.player.laser_boss_applied)
             boss_damage = min(damage * 1.7, remaining)
             if boss_damage > 0:
@@ -632,9 +747,7 @@ class NeonSortieApp:
         if player.spec.skill_type == "interceptor":
             before = len(self.enemy_bullets)
             self.enemy_bullets = [
-                bullet
-                for bullet in self.enemy_bullets
-                if bullet.pos.distance_to(player.pos) > 230
+                bullet for bullet in self.enemy_bullets if bullet.pos.distance_to(player.pos) > 230
             ]
             cleared = before - len(self.enemy_bullets)
             self._radial_particles(player.pos, player.spec.primary, 34, 245)
@@ -712,7 +825,7 @@ class NeonSortieApp:
             if self.boss is None and self.boss_spawn_delay > 0:
                 self.boss_spawn_delay -= dt
                 if self.boss_spawn_delay <= 0:
-                    self.boss = Boss()
+                    self.boss = Boss(practice=self.practice)
             return
 
         snapshot = difficulty_at(self.elapsed)
@@ -738,10 +851,7 @@ class NeonSortieApp:
 
         active_normal = sum(not enemy.spec.elite and enemy.alive for enemy in self.enemies)
         active_elites = sum(enemy.spec.elite and enemy.alive for enemy in self.enemies)
-        if (
-            active_elites < snapshot.max_elite_enemies
-            and self.rng.random() < snapshot.elite_chance
-        ):
+        if active_elites < snapshot.max_elite_enemies and self.rng.random() < snapshot.elite_chance:
             self._spawn_enemy("elite", self.rng.uniform(80, WIDTH - 80), -65)
         elif active_normal < snapshot.max_normal_enemies and self.spawned_in_wave < wave.count:
             remaining_budget = snapshot.max_normal_enemies - active_normal
@@ -749,11 +859,15 @@ class NeonSortieApp:
             group_size = max(1, min(wave.group_size, remaining_budget, remaining_wave))
             self.spawned_in_wave += self._spawn_formation(wave, group_size)
 
+        # Pace each formation across its wave. Fast clears used to leave up to
+        # twenty seconds of empty sky before the boss. Slower pilots keep the cap.
         cadence = min(wave.spacing, snapshot.spawn_interval)
-        self.next_spawn_time = self.elapsed + cadence * self.rng.uniform(0.9, 1.08)
+        upcoming = self.elapsed + cadence * self.rng.uniform(0.9, 1.08)
+        scheduled = wave.start + self.spawned_in_wave / wave.count * (wave.duration - 2.0)
+        self.next_spawn_time = min(wave.start + wave.duration, max(upcoming, scheduled))
 
     def _spawn_formation(self, wave: WaveSpec, group_size: int) -> int:
-        center_x = self.rng.uniform(170, WIDTH - 170)
+        center_x = WIDTH / 2 if self.spawned_in_wave == 0 else self.rng.uniform(170, WIDTH - 170)
         if wave.formation == "alternating":
             center_x = 100 if self.spawned_in_wave % 2 == 0 else WIDTH - 100
         spawned = 0
@@ -770,13 +884,16 @@ class NeonSortieApp:
         return spawned
 
     def _spawn_enemy(self, enemy_id: str, x: float, y: float) -> None:
-        self.enemies.append(
-            Enemy(ENEMIES[enemy_id], difficulty_at(self.elapsed), (x, y), self.rng)
-        )
+        self.enemies.append(Enemy(ENEMIES[enemy_id], difficulty_at(self.elapsed), (x, y), self.rng))
 
     def _update_entities(self, dt: float) -> None:
         assert self.player is not None
+        targets = [enemy.pos for enemy in self.enemies if enemy.alive]
+        if self.boss and self.boss.alive and not self.boss.entering:
+            targets.append(self.boss.pos)
+            targets.extend(self.boss.pod_position(side) for side, hp in self.boss.pods.items() if hp)
         for bullet in self.player_bullets:
+            bullet.track(dt, targets)
             bullet.update(dt)
         for bullet in self.enemy_bullets:
             bullet.update(dt)
@@ -792,6 +909,11 @@ class NeonSortieApp:
 
         if self.boss:
             boss_bullets, summon, phase = self.boss.update(dt, self.player.pos)
+            if self.boss.just_locked:
+                self.sounds.play("warning", 0.42)
+            if self.boss.just_fired:
+                self.sounds.play("laser", 0.6)
+                self.add_shake(3, 0.09)
             if boss_bullets:
                 self.enemy_bullets.extend(boss_bullets)
                 self.sounds.play("enemy_shot", 0.28)
@@ -799,7 +921,9 @@ class NeonSortieApp:
                 self._spawn_enemy("scout", max(70, self.boss.pos.x - 90), 85)
                 self._spawn_enemy("weaver", min(WIDTH - 70, self.boss.pos.x + 90), 85)
             if phase:
-                self.show_toast(f"首领进入第 {phase} 阶段")
+                self.enemy_bullets.clear()
+                self.impact_rings.append((self.boss.pos.copy(), (255, 119, 82), 0.7, 0.7, 264))
+                self.show_toast(f"阶段 0{phase}  /  {self.boss.TITLES[phase - 1]}")
                 self.add_shake(7 + phase * 2, 0.22)
 
         new_wingman_bullets: list[Bullet] = []
@@ -816,6 +940,67 @@ class NeonSortieApp:
         self.enemy_bullets = [bullet for bullet in self.enemy_bullets if bullet.alive]
         self.pickups = [pickup for pickup in self.pickups if pickup.alive]
 
+    def _damage_pod(self, side: int, damage: float) -> None:
+        assert self.boss
+        pos = self.boss.pod_position(side)
+        if self.boss.damage_pod(side, damage):
+            self._explosion(pos, (255, 168, 80), 32)
+            self.impact_rings.append((pos, (255, 150, 64), 0.52, 0.52, 98))
+            self.score += 750
+            self.sounds.play("explosion", 0.65)
+            self.add_shake(6, 0.14)
+            self.show_toast(("左" if side < 0 else "右") + "舷轨道炮摧毁  +750")
+        else:
+            self._hit_particles(pos + (0, 22), (255, 180, 74), 4)
+
+    def _graze(self) -> None:
+        player = self.player
+        assert player
+        player.grazes += 1
+        self.score += 50
+        if player.mods[2]:
+            player.health = min(player.spec.max_health, player.health + 2 * player.mods[2])
+        self.floating_texts.append(
+            FloatingText(
+                player.pos + (-66 if player.pos.x > WIDTH - 115 else 66, -31), "擦弹 +50", (255, 216, 123)
+            )
+        )
+        self.impact_rings.append((player.pos.copy(), (255, 199, 90), 0.22, 0.22, 34))
+        if player.surge <= 0:
+            player.charge += 1
+            if player.charge == arcade.GRAZE_LIMIT:
+                player.charge = 0
+                player.surge = 4.0
+                self.impact_rings.append((player.pos.copy(), (255, 210, 104), 0.45, 0.45, 130))
+                self.sounds.play("pickup", 0.7)
+                self.show_toast("雷暴齐射  /  弹道 +2   射速 +50%")
+
+    def _incoming(self, bullet: Bullet) -> None:
+        # Closest point of the relative trajectory catches fast shots and mouse drags.
+        p = self.player
+        assert p
+        delta = bullet.pos - p.pos
+        move = delta - (bullet.previous - p.old_pos)
+        t = max(0.0, min(1.0, delta.dot(move) / move.length_squared())) if move else 0.0
+        distance2 = (delta - t * move).length_squared()
+        if distance2 <= (p.core_radius + bullet.radius) ** 2:
+            bullet.alive = False
+            self.damage_player(bullet.damage)
+        elif not bullet.grazed and distance2 <= (34 + bullet.radius) ** 2:
+            # Award only on exit: direct hits never also count as near misses.
+            bullet.near = True
+            if self._immune():
+                bullet.grazed = True
+        if (
+            bullet.alive
+            and bullet.near
+            and not bullet.grazed
+            and delta.length_squared() > (34 + bullet.radius) ** 2
+        ):
+            bullet.grazed = True
+            if not self._immune():
+                self._graze()
+
     def _handle_collisions(self) -> None:
         assert self.player is not None
         for bullet in self.player_bullets:
@@ -826,15 +1011,19 @@ class NeonSortieApp:
                 if enemy.alive and circles_overlap(bullet.pos, bullet.radius, enemy.pos, enemy.radius):
                     bullet.alive = False
                     killed = enemy.take_damage(bullet.damage)
-                    self.floating_texts.append(
-                        FloatingText(enemy.pos.copy(), f"{bullet.damage:.0f}", (166, 242, 255))
-                    )
                     if killed:
                         self._enemy_killed(enemy)
                     else:
                         self._hit_particles(bullet.pos, CYAN, 4)
                     hit = True
                     break
+            if not hit and self.boss and self.boss.alive and not self.boss.entering:
+                for side, hp in self.boss.pods.items():
+                    if hp and circles_overlap(bullet.pos, bullet.radius, self.boss.pod_position(side), 33):
+                        bullet.alive = False
+                        self._damage_pod(side, bullet.damage)
+                        hit = True
+                        break
             if hit:
                 continue
             if (
@@ -844,25 +1033,22 @@ class NeonSortieApp:
                 and circles_overlap(bullet.pos, bullet.radius, self.boss.pos, self.boss.radius)
             ):
                 bullet.alive = False
-                self.floating_texts.append(
-                    FloatingText(
-                        self.boss.pos + pygame.Vector2(0, 45),
-                        f"{bullet.damage:.0f}",
-                        (255, 192, 90),
-                    )
-                )
+                self._hit_particles(bullet.pos, (255, 163, 92), 3)
                 if self.boss.take_damage(bullet.damage):
                     self._boss_defeated()
+                    return
 
         for bullet in self.enemy_bullets:
-            if bullet.alive and circles_overlap(
-                bullet.pos,
-                bullet.radius,
-                self.player.pos,
-                self.player.spec.hit_radius,
-            ):
-                bullet.alive = False
-                self.damage_player(bullet.damage)
+            if bullet.alive:
+                self._incoming(bullet)
+        if self.boss and self.boss.alive:
+            if any(rail.hits(self.player.pos, self.player.core_radius) for rail in self.boss.rails):
+                self.damage_player(20)
+            for side, hp in self.boss.pods.items():
+                if hp and circles_overlap(
+                    self.player.pos, self.player.spec.hit_radius, self.boss.pod_position(side), 33
+                ):
+                    self.damage_player(22)
 
         for enemy in self.enemies:
             if enemy.alive and circles_overlap(
@@ -893,9 +1079,9 @@ class NeonSortieApp:
                 pickup.alive = False
                 self.apply_pickup(pickup.kind)
 
-    def damage_player(self, damage: float) -> None:
+    def _immune(self) -> bool:
         assert self.player is not None
-        immune = (
+        return (
             self.player.hit_invulnerability > 0
             or self.player.shield_remaining > 0
             or (
@@ -903,16 +1089,30 @@ class NeonSortieApp:
                 and self.player.tactical_active > 0
             )
         )
-        if immune:
+
+    def damage_player(self, damage: float) -> None:
+        assert self.player is not None
+        if self._immune():
             return
         self.player.health = max(0.0, self.player.health - max(0.0, damage))
         self.player.hit_invulnerability = 0.8
         self.player.flash_remaining = 0.8
         self.sounds.play("hit", 0.8)
         self.add_shake(9, 0.17)
+        self.streak = 0
+        self.streak_time = 0.0
+        self.impact_rings.append((self.player.pos.copy(), (255, 95, 66), 0.35, 0.35, 64))
 
     def _enemy_killed(self, enemy: Enemy) -> None:
         self.score += enemy.spec.score
+        self.destroyed += 1
+        self.streak += 1
+        self.best_streak = max(self.best_streak, self.streak)
+        self.streak_time = 2.4
+        self.floating_texts.append(FloatingText(enemy.pos + (0, -30), f"+{enemy.spec.score}", (255, 213, 142)))
+        self.impact_rings.append(
+            (enemy.pos.copy(), enemy.spec.color, 0.36, 0.36, 64 if enemy.spec.elite else 36)
+        )
         self._explosion(enemy.pos, enemy.spec.color, 22 if enemy.spec.elite else 12)
         self.sounds.play("explosion", 0.28 if enemy.spec.elite else 0.13)
         self._try_drop(enemy.pos, enemy.spec.elite)
@@ -921,9 +1121,32 @@ class NeonSortieApp:
         if not self.boss:
             return
         self.score += 10_000
-        self._explosion(self.boss.pos, (255, 80, 36), 80)
-        self.add_shake(18, 0.8)
+        self.boss.rails.clear()
+        self.enemy_bullets.clear()
+        self.player_bullets.clear()
+        self.enemies.clear()
+        self.floating_texts.clear()
+        self.toast.remaining = 0
         self.finish_run(True)
+        self.state = "breakup"
+
+    def _update_breakup(self, dt: float) -> None:
+        # Flight time and score are already final. Only the effects clock runs.
+        self.shake_remaining = max(0.0, self.shake_remaining - dt)
+        self._update_effects(dt)
+        for start, dx, dy in ((0.0, 134, 15), (0.16, -142, 8), (0.32, 48, -26), (0.48, 0, 0)):
+            if self.breakup_age <= start < self.breakup_age + dt:
+                center = self.boss.pos + (dx, dy)
+                main = dx == 0
+                self._radial_particles(center, (255, 132, 55), 115 if main else 32, 620 if main else 258)
+                self._radial_particles(center, (255, 227, 148), 42 if main else 14, 360 if main else 156)
+                self.impact_rings.append((center, (255, 201, 125), 0.7, 0.7, 488 if main else 112))
+                self.add_shake(11 if main else 5, 0.27 if main else 0.13)
+                self.sounds.play("explosion", 0.92 if main else 0.52)
+        self.breakup_age += dt
+        if self.breakup_age >= 1.63:
+            self.state = "result"
+            self.sounds.play("victory", 0.9)
 
     def _try_drop(self, pos: pygame.Vector2, elite: bool) -> None:
         assert self.player is not None
@@ -942,6 +1165,8 @@ class NeonSortieApp:
             choices.append(("projectile", 1.15))
         if self.player.damage_level < 10:
             choices.append(("damage", 1.25))
+        # Once all permanent upgrades are maxed, a pity drop can still heal.
+        permanent_only = permanent_only and bool(choices)
         if not permanent_only and self.shield_drop_cooldown <= 0:
             shield_weight = 0.25 * (1.25 if self.player.health_normalized <= 0.32 else 1.0)
             choices.append(("shield", shield_weight))
@@ -998,17 +1223,20 @@ class NeonSortieApp:
         self._radial_particles(self.player.pos, (90, 245, 255), 20, 120)
 
     def _update_effects(self, dt: float) -> None:
+        self.impact_rings = [
+            (p, c, life - dt, total, rad) for p, c, life, total, rad in self.impact_rings if life > dt
+        ]
         self.particles = [particle for particle in self.particles if particle.update(dt)]
         self.floating_texts = [text for text in self.floating_texts if text.update(dt)]
         if self.player and self.state == "playing":
-            if self.rng.random() < 0.8:
+            if self.fx_rng.random() < 0.8:
                 color = self.player.spec.primary
                 self.particles.append(
                     Particle(
-                        self.player.pos + pygame.Vector2(self.rng.uniform(-8, 8), 29),
-                        pygame.Vector2(self.rng.uniform(-12, 12), self.rng.uniform(90, 150)),
+                        self.player.pos + pygame.Vector2(self.fx_rng.uniform(-8, 8), 29),
+                        pygame.Vector2(self.fx_rng.uniform(-12, 12), self.fx_rng.uniform(90, 150)),
                         color,
-                        self.rng.uniform(2, 4),
+                        self.fx_rng.uniform(2, 4),
                         0.28,
                         0.28,
                     )
@@ -1021,9 +1249,9 @@ class NeonSortieApp:
         count: int,
     ) -> None:
         for _ in range(count):
-            direction = pygame.Vector2(1, 0).rotate(self.rng.uniform(0, 360))
+            direction = pygame.Vector2(1, 0).rotate(self.fx_rng.uniform(0, 360))
             self.particles.append(
-                Particle(pos.copy(), direction * self.rng.uniform(40, 130), color, 3, 0.2, 0.2)
+                Particle(pos.copy(), direction * self.fx_rng.uniform(40, 130), color, 3, 0.2, 0.2)
             )
 
     def _radial_particles(
@@ -1034,13 +1262,13 @@ class NeonSortieApp:
         speed: float,
     ) -> None:
         for index in range(count):
-            direction = pygame.Vector2(0, -1).rotate(index * 360 / count + self.rng.uniform(-4, 4))
+            direction = pygame.Vector2(0, -1).rotate(index * 360 / count + self.fx_rng.uniform(-4, 4))
             self.particles.append(
                 Particle(
                     pos.copy(),
-                    direction * self.rng.uniform(speed * 0.55, speed),
+                    direction * self.fx_rng.uniform(speed * 0.55, speed),
                     color,
-                    self.rng.uniform(3, 7),
+                    self.fx_rng.uniform(3, 7),
                     0.5,
                     0.5,
                 )
@@ -1069,27 +1297,30 @@ class NeonSortieApp:
             return
         self.state = "result"
         self.result_victory = victory
-        if self.score > self.high_score:
+        self.new_record = not self.practice and self.score > self.high_score
+        if self.new_record:
             self.high_score = self.score
             self._save_high_score()
-        self.sounds.play("victory" if victory else "defeat", 0.9)
+        if not (victory and self.boss and not self.boss.alive):
+            self.sounds.play("victory" if victory else "defeat", 0.9)
 
     def _button_sound(self) -> None:
         self.sounds.play("button", 0.75)
 
     def draw(self) -> None:
-        self.canvas.fill((1, 5, 18))
-        self._draw_starfield(self.canvas)
         if self.state == "menu":
-            self._draw_menu(self.canvas)
+            self.hangar.draw(self, self.canvas)
         elif self.state == "selection":
-            self._draw_selection(self.canvas)
+            self.hangar.selection(self, self.canvas)
+        elif self.state == "result":
+            arcade.debrief(self, self.canvas)
         else:
+            self.hangar.sky(self, self.canvas)
             self._draw_gameplay(self.canvas)
-            if self.state == "paused":
-                self._draw_pause(self.canvas)
-            elif self.state == "result":
-                self._draw_result(self.canvas)
+            if self.state == "upgrade":
+                arcade.draw_upgrade(self, self.canvas)
+            elif self.state == "paused":
+                arcade.pause(self, self.canvas)
 
         window_size = self.screen.get_size()
         scale = min(window_size[0] / WIDTH, window_size[1] / HEIGHT)
@@ -1101,173 +1332,82 @@ class NeonSortieApp:
             draw_size[1],
         )
         self.screen.fill((0, 0, 0))
-        scaled = pygame.transform.smoothscale(self.canvas, draw_size)
+        scaled = (
+            self.canvas
+            if draw_size == (WIDTH, HEIGHT)
+            else pygame.transform.smoothscale(self.canvas, draw_size)
+        )
         self.screen.blit(scaled, self._viewport)
         pygame.display.flip()
-
-    def _draw_starfield(self, surface: pygame.Surface) -> None:
-        for x, y, _, size, layer in self.stars:
-            color = (
-                (60, 105, 130)
-                if layer == 0
-                else (90, 175, 205)
-                if layer == 1
-                else (170, 226, 244)
-            )
-            length = int(3 + layer * 3)
-            pygame.draw.ellipse(
-                surface,
-                color,
-                pygame.Rect(int(x - size), int(y - length / 2), int(size * 2 + 1), length),
-            )
-
-    def _draw_menu(self, surface: pygame.Surface) -> None:
-        overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-        overlay.fill((2, 8, 25, 155))
-        surface.blit(overlay, (0, 0))
-        self.draw_text(surface, "独立空战网络", 23, CYAN, (WIDTH / 2, 176), bold=True)
-        self.draw_text(surface, "雷霆战机", 84, WHITE, (WIDTH / 2, 264), bold=True, shadow=True)
-        self.draw_text(
-            surface,
-            "驾驶三种战机，突破敌方编队并摧毁黑曜核心",
-            24,
-            (174, 200, 230),
-            (WIDTH / 2, 328),
-        )
-        self.draw_button(surface, pygame.Rect(455, 350, 370, 78), "选择战机", True)
-        self.draw_button(surface, pygame.Rect(530, 450, 220, 58), "退出游戏", False)
-        self.draw_text(
-            surface,
-            "移动：WASD / 方向键 / 拖拽战机　·　主技能：空格 / 右键 / 点击　·　子技能：q/Q / 中键 / 点击",
-            18,
-            (111, 147, 181),
-            (WIDTH / 2, 580),
-        )
-        self.draw_text(surface, "Python / Pygame 独立复刻版", 16, (72, 105, 139), (WIDTH / 2, 640))
-
-    def _draw_selection(self, surface: pygame.Surface) -> None:
-        overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-        overlay.fill((2, 8, 25, 120))
-        surface.blit(overlay, (0, 0))
-        self.draw_text(surface, "选择你的战机", 42, WHITE, (WIDTH / 2, 48), bold=True, shadow=True)
-
-        mouse = self.logical_mouse()
-        for index, aircraft in enumerate(AIRCRAFT):
-            rect = pygame.Rect(145 + index * 365, 98, 270, 72)
-            selected = index == self.selected_aircraft
-            self.draw_button(
-                surface,
-                rect,
-                f"{aircraft.name}\n耐久 {aircraft.max_health:.0f}　·　速度 {aircraft.move_speed / 50:.1f}",
-                selected,
-                font_size=18,
-                hovered=rect.collidepoint(mouse),
-            )
-
-        aircraft = AIRCRAFT[self.selected_aircraft]
-        card_rect = pygame.Rect(294, 187, 692, 224)
-        self.draw_panel(surface, card_rect, (8, 18, 39, 240), (25, 74, 112))
-        preview = self.assets.sprite(aircraft.sprite, (165, 165))
-        surface.blit(preview, preview.get_rect(center=(430, 300)))
-        self.draw_text(surface, aircraft.name, 34, aircraft.primary, (720, 224), bold=True)
-        self.draw_text(surface, aircraft.description, 18, (191, 210, 232), (720, 258))
-        lines = (
-            f"耐久　{aircraft.max_health:.0f}",
-            f"速度　{aircraft.move_speed / 50:.1f}",
-            f"伤害　×{aircraft.damage_multiplier:.2f}",
-            f"技能　{aircraft.skill_name}",
-            aircraft.skill_description,
-        )
-        for line_index, line in enumerate(lines):
-            self.draw_text(
-                surface,
-                line,
-                17 if line_index < 4 else 16,
-                WHITE if line_index < 4 else (170, 201, 225),
-                (720, 291 + line_index * 24),
-            )
-
-        self.draw_text(surface, "选择战术子技能", 22, (174, 228, 255), (WIDTH / 2, 423), bold=True)
-        for index, tactical in enumerate(TACTICAL_SKILLS):
-            rect = pygame.Rect(165 + index * 355, 435, 270, 48)
-            self.draw_button(
-                surface,
-                rect,
-                tactical.name,
-                index == self.selected_tactical,
-                font_size=18,
-                hovered=rect.collidepoint(mouse),
-            )
-
-        tactical = TACTICAL_SKILLS[self.selected_tactical]
-        tier = tactical.tiers[self.selected_intensity]
-        effect = (
-            f"2 架友军 / {tier.strength:g} 秒"
-            if tactical.skill_type == "support"
-            else f"无敌 {tier.strength:g} 秒"
-            if tactical.skill_type == "invulnerable"
-            else f"回复 {tier.strength * 100:.0f}% 最大耐久"
-        )
-        self.draw_text(
-            surface,
-            f"战术子技能　{tactical.name}（{tier.name}）",
-            17,
-            tactical.color,
-            (WIDTH / 2, 508),
-            bold=True,
-        )
-        self.draw_text(surface, tactical.description, 15, (173, 211, 232), (WIDTH / 2, 533))
-        self.draw_text(surface, f"效果　{effect}　·　冷却 {tier.cooldown:.0f} 秒", 15, tactical.color, (WIDTH / 2, 554))
-
-        for index, name in enumerate(("轻量", "标准", "强化")):
-            rect = pygame.Rect(493 + index * 102, 568, 90, 36)
-            self.draw_button(
-                surface,
-                rect,
-                name,
-                index == self.selected_intensity,
-                font_size=16,
-                hovered=rect.collidepoint(mouse),
-            )
-        self.draw_button(surface, pygame.Rect(365, 638, 200, 54), "返回", False)
-        self.draw_button(surface, pygame.Rect(694, 638, 230, 54), "确认出战", True)
 
     def _draw_gameplay(self, surface: pygame.Surface) -> None:
         if self.player is None:
             return
         shake = pygame.Vector2()
-        if self.shake_remaining > 0:
+        if self.state in ("playing", "breakup") and self.shake_remaining > 0:
             fade = min(1.0, self.shake_remaining / 0.2)
+            # A capture and a live frame at the same simulation time must agree.
+            camera = random.Random(self.camera_seed + round(self.seconds * 1000))
             shake.update(
-                self.rng.uniform(-self.shake_strength, self.shake_strength) * fade,
-                self.rng.uniform(-self.shake_strength, self.shake_strength) * fade,
+                camera.uniform(-self.shake_strength, self.shake_strength) * fade,
+                camera.uniform(-self.shake_strength, self.shake_strength) * fade,
             )
 
-        world = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        world = self.world
+        world.fill((0, 0, 0, 0))
+        for x, y, _, _, layer in self.stars:
+            if layer > 0:
+                pygame.draw.aaline(world, (213, 236, 255, int(18 * layer)), (x, y), (x - 1, y + 6 * layer))
+        if self.boss and self.boss.alive:
+            arcade.draw_rails(world, self.boss)
+        if self.state == "breakup" and self.breakup_age < 0.48:
+            arcade.draw_carrier(self, world, self.boss)
+        for p, color, life, total, radius in self.impact_rings:
+            ring(world, p, color, life, total, radius)
         for particle in self.particles:
             particle.draw(world)
         for pickup in self.pickups:
             self._draw_pickup(world, pickup)
         for bullet in self.player_bullets:
             bullet.draw(world)
-        for bullet in self.enemy_bullets:
-            bullet.draw(world)
         for enemy in self.enemies:
             self._draw_enemy(world, enemy)
         if self.boss and self.boss.alive:
-            self._draw_boss(world, self.boss)
+            arcade.draw_carrier(self, world, self.boss)
         for wingman in self.wingmen:
             self._draw_wingman(world, wingman)
         self._draw_player(world, self.player)
         for text in self.floating_texts:
             alpha = int(255 * min(1.0, text.ttl / 0.25))
             self.draw_text(world, text.text, 15, (*text.color, alpha), text.pos, bold=True)
+        for bullet in self.enemy_bullets:
+            if bullet.alive:
+                bullet.draw(world)
+        if self.player.focus:
+            center = self.player.pos
+            pygame.draw.circle(world, (7, 11, 23), center, self.player.core_radius + 3)
+            pygame.draw.circle(world, WHITE, center, self.player.core_radius)
+            pygame.draw.circle(world, (22, 171, 228), center, 4)
+            pygame.draw.circle(world, (117, 221, 255, 144), center, 34, 1)
         surface.blit(world, (int(shake.x), int(shake.y)))
 
-        self._draw_hud(surface)
+        if self.state == "breakup":
+            arcade.draw_breakup(surface, self.boss, self.breakup_age)
+            return
+        arcade.draw_status(self, surface)
+        # Fade only the controls near the ship. Keep the rail countdown readable.
+        if (self.player.pos.x > 990 and self.player.pos.y > 515) or any(
+            b.alive and b.pos.x > 1030 and b.pos.y > 577 for b in self.enemy_bullets
+        ):
+            hud = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+            arcade.draw_skills(self, hud)
+            hud.set_alpha(105)
+            surface.blit(hud, (0, 0))
+        else:
+            arcade.draw_skills(self, surface)
         if self.warning.remaining > 0:
             self._draw_warning(surface)
-        if self.toast.remaining > 0:
+        if self.toast.remaining > 0 and self.state == "playing":
             self._draw_toast(surface)
 
     def _draw_enemy(self, surface: pygame.Surface, enemy: Enemy) -> None:
@@ -1276,7 +1416,10 @@ class NeonSortieApp:
         rect = sprite.get_rect(center=(int(enemy.pos.x), int(enemy.pos.y)))
         surface.blit(sprite, rect)
         if enemy.flash > 0:
-            pygame.draw.circle(surface, (255, 255, 255), enemy.pos, enemy.radius, 2)
+            arcade.glow(surface, enemy.pos, 36, (195, 156, 112))
+        if 0 < enemy.shot_timer < 0.38 and enemy.pos.y < HEIGHT - 100:
+            pygame.draw.circle(surface, (255, 193, 98), enemy.pos + (0, 24), 4 + int(enemy.shot_timer * 36), 2)
+
         if enemy.spec.elite:
             health_rect = pygame.Rect(int(enemy.pos.x - 42), int(enemy.pos.y + 47), 84, 6)
             pygame.draw.rect(surface, (35, 18, 45), health_rect, border_radius=3)
@@ -1284,14 +1427,8 @@ class NeonSortieApp:
             fill.width = int(fill.width * max(0.0, enemy.health / enemy.max_health))
             pygame.draw.rect(surface, (204, 65, 238), fill, border_radius=3)
 
-    def _draw_boss(self, surface: pygame.Surface, boss: Boss) -> None:
-        sprite = self.assets.sprite("Boss_ObsidianCore.png", (220, 220))
-        surface.blit(sprite, sprite.get_rect(center=boss.pos))
-        if boss.flash > 0:
-            pygame.draw.circle(surface, (255, 245, 230), boss.pos, boss.radius + 5, 3)
-
     def _draw_wingman(self, surface: pygame.Surface, wingman: Wingman) -> None:
-        sprite = self.assets.sprite("Player_Aegis.png", (54, 54))
+        sprite = self.assets.sprite("AE.png", (54, 54))
         surface.blit(sprite, sprite.get_rect(center=wingman.pos))
         pygame.draw.circle(surface, (80, 220, 255), wingman.pos, 28, 1)
 
@@ -1299,20 +1436,16 @@ class NeonSortieApp:
         if player.spec.skill_type == "laser" and player.main_active > 0:
             active_elapsed = player.spec.skill_duration - player.main_active
             charge = min(1.0, active_elapsed / 0.4)
-            width = int(26 + charge * 42)
-            beam = pygame.Surface((width * 3, int(player.pos.y)), pygame.SRCALPHA)
-            center = beam.get_width() // 2
-            pygame.draw.rect(
-                beam,
-                (20, 210, 255, int(80 + charge * 100)),
-                pygame.Rect(center - width // 2, 0, width, beam.get_height()),
-            )
-            pygame.draw.rect(
-                beam,
-                (225, 255, 255, int(100 + charge * 150)),
-                pygame.Rect(center - max(2, width // 8), 0, max(4, width // 4), beam.get_height()),
-            )
-            surface.blit(beam, (int(player.pos.x - beam.get_width() / 2), 0))
+            height = int(player.pos.y)
+            beam = self.laser
+            if charge < 1:
+                beam = pygame.transform.smoothscale(beam, (int(64 + charge * 97), HEIGHT))
+            surface.blit(beam, (int(player.pos.x) - beam.get_width() // 2, 0), (0, 0, beam.get_width(), height))
+            for i in range(12):
+                y = int((i * 67 - active_elapsed * 550) % HEIGHT)
+                if y + 24 < height:
+                    x = int(player.pos.x + (-1 if i % 2 else 1) * (18 + i * 7 % 23) * charge)
+                    pygame.draw.line(surface, (149, 249, 255, 185), (x, y), (x, y + 18), 2)
             if charge < 1:
                 pygame.draw.circle(
                     surface,
@@ -1322,8 +1455,19 @@ class NeonSortieApp:
                     2,
                 )
 
+        engine = pygame.Surface((64, 82), pygame.SRCALPHA)
+        plume = 36 + int(math.sin(self.seconds * 25) * 7)
+        for rr, opacity in ((24, 20), (16, 43), (9, 85)):
+            pygame.draw.ellipse(engine, (*player.spec.primary, opacity), (32 - rr, 8, rr * 2, plume))
+        pygame.draw.polygon(engine, (194, 245, 255, 210), ((27, 8), (37, 8), (32, plume + 16)))
+        motors = {"aegis": (0,), "comet": (-10, 10), "bastion": (-16, 16)}
+        for nozzle in motors[player.spec.ident]:
+            surface.blit(engine, (int(player.pos.x) + nozzle - 32, int(player.pos.y) + 30))
         size = (98, 98) if player.spec.ident != "bastion" else (108, 108)
         sprite = self.assets.sprite(player.spec.sprite, size)
+        if player.focus or player.surge:
+            for offset in motors[player.spec.ident]:
+                arcade.glow(surface, player.pos + (offset, 48), 17, (82, 154, 255))
         if player.flash_remaining > 0 and int(player.flash_remaining * 12) % 2 == 0:
             sprite = sprite.copy()
             sprite.set_alpha(100)
@@ -1334,310 +1478,43 @@ class NeonSortieApp:
             tactical.skill_type == "invulnerable" and player.tactical_active > 0
         )
         if shield:
-            pulse = 3 + int((math.sin(pygame.time.get_ticks() * 0.008) + 1) * 2)
-            color = tactical.color if tactical.skill_type == "invulnerable" and player.tactical_active > 0 else (145, 95, 255)
+            pulse = 3 + int((math.sin(self.seconds * 8) + 1) * 2)
+            color = (
+                tactical.color
+                if tactical.skill_type == "invulnerable" and player.tactical_active > 0
+                else (145, 95, 255)
+            )
             pygame.draw.circle(surface, color, player.pos, 51 + pulse, 3)
             pygame.draw.circle(surface, (*color, 45), player.pos, 46, 1)
 
-    def _draw_pickup(self, surface: pygame.Surface, pickup: Pickup) -> None:
-        pos = (int(pickup.pos.x), int(pickup.pos.y))
-        pygame.draw.circle(surface, (12, 25, 48), pos, 22)
-        pygame.draw.circle(surface, pickup.color, pos, 21, 4)
-        glyph = {
-            "speed": "速",
-            "projectile": "弹",
-            "damage": "火",
-            "shield": "盾",
-            "repair": "+",
-        }[pickup.kind]
-        self.draw_text(surface, glyph, 18, WHITE, pos, bold=True)
+    def _draw_pickup(self, surface, pickup):
+        arcade.pickup_icon(surface, pickup)
 
-    def _draw_hud(self, surface: pygame.Surface) -> None:
-        assert self.player is not None
-        self.draw_panel(surface, pygame.Rect(18, 18, 340, 102), (4, 12, 34, 220), (15, 58, 82))
-        self.draw_text(surface, self.player.spec.name, 22, self.player.spec.primary, (180, 38), bold=True)
-        health_rect = pygame.Rect(42, 68, 290, 20)
-        pygame.draw.rect(surface, (20, 28, 42), health_rect)
-        ratio = self.player.health_normalized
-        health_color = GREEN if ratio > 0.65 else (226, 190, 45) if ratio > 0.3 else RED
-        fill = health_rect.copy()
-        fill.width = int(fill.width * ratio)
-        pygame.draw.rect(surface, health_color, fill)
-        if ratio <= 0.3:
-            pulse = int(100 + (math.sin(pygame.time.get_ticks() * 0.012) + 1) * 70)
-            pygame.draw.rect(surface, (255, 70, 45, pulse), health_rect, 2)
-        self.draw_text(
+    def _draw_warning(self, surface):
+        boss = self.warning.kind == "boss"
+        area = pygame.Rect(384, 267, 512, 114)
+        arcade.wash(surface, area, arcade.NAVY, 224)
+        arcade.icon(surface, "triangle-alert", (443, 323), 41, arcade.CORAL)
+        arcade.label(
+            self, surface, "黑曜核心接近" if boss else "大规模编队接近", (496, 304), 26, arcade.WHITE, True
+        )
+        arcade.label(
+            self,
             surface,
-            f"耐久　{math.ceil(self.player.health)} / {math.ceil(self.player.spec.max_health)}",
-            16,
-            WHITE,
-            (42, 103),
-            anchor="midleft",
-            bold=True,
+            "击破两侧炮组可切断射线" if boss else "保持移动，躲开瞄准弹",
+            (496, 345),
+            17,
+            arcade.MUTED,
+        )
+        pygame.draw.rect(
+            surface, arcade.ORANGE, (384, 379, int(512 * self.warning.remaining / self.warning.duration), 2)
         )
 
-        self.draw_panel(surface, pygame.Rect(1005, 18, 257, 102), (4, 12, 34, 220), (15, 58, 82))
-        self.draw_text(surface, f"最高　{max(self.high_score, self.score):,}", 15, (140, 171, 205), (1133, 42))
-        self.draw_text(surface, f"得分　{self.score:,}", 26, WHITE, (1133, 79), bold=True)
-        self.draw_button(surface, pygame.Rect(1206, 127, 54, 54), "Ⅱ", False, font_size=22)
-
-        self.draw_text(
-            surface,
-            f"推进 {self.player.speed_level}　弹道 {self.player.projectile_level}　火力 {self.player.damage_level}",
-            18,
-            (190, 229, 255),
-            (WIDTH / 2, 28),
-            bold=True,
-        )
-        snapshot = difficulty_at(self.elapsed)
-        remaining = max(0.0, BOSS_TIME - self.elapsed)
-        shield = f"　护盾 {self.player.shield_remaining:.1f}秒" if self.player.shield_remaining > 0 else ""
-        self.draw_text(
-            surface,
-            f"{snapshot.stage_name}　时间 {int(self.elapsed // 60):02d}:{int(self.elapsed % 60):02d}　"
-            f"首领 {int(remaining // 60):02d}:{int(remaining % 60):02d}{shield}",
-            16,
-            (181, 203, 231),
-            (WIDTH / 2, 64),
-        )
-
-        if self.boss and self.boss.alive:
-            rect = pygame.Rect(320, 102, 640, 58)
-            self.draw_panel(surface, rect, (38, 4, 13, 230), (110, 18, 25))
-            self.draw_text(surface, "黑曜核心", 18, (255, 73, 56), (WIDTH / 2, 118), bold=True)
-            bar = pygame.Rect(346, 138, 588, 10)
-            pygame.draw.rect(surface, (50, 20, 28), bar)
-            fill = bar.copy()
-            fill.width = int(fill.width * self.boss.normalized_health)
-            pygame.draw.rect(surface, (242, 31, 46), fill)
-
-        tactical = TACTICAL_SKILLS[self.selected_tactical]
-        tier = tactical.tiers[self.selected_intensity]
-        repair_full = tactical.skill_type == "repair" and self.player.health >= self.player.spec.max_health - 0.01
-        self._draw_skill_widget(
-            surface,
-            pygame.Vector2(1095, 625),
-            88,
-            tactical.skill_type,
-            tactical.color,
-            tactical.name,
-            "Q",
-            self.player.tactical_cooldown,
-            tier.cooldown,
-            self.player.tactical_active,
-            repair_full,
-        )
-        self._draw_skill_widget(
-            surface,
-            pygame.Vector2(1200, 625),
-            96,
-            self.player.spec.skill_type,
-            self.player.spec.primary,
-            self.player.spec.skill_name,
-            "空格",
-            self.player.main_cooldown,
-            self.player.spec.skill_cooldown,
-            self.player.main_active,
-            False,
-        )
-
-    def _draw_skill_widget(
-        self,
-        surface: pygame.Surface,
-        center: pygame.Vector2,
-        size: int,
-        kind: str,
-        color: tuple[int, int, int],
-        label: str,
-        key: str,
-        cooldown_remaining: float,
-        cooldown_duration: float,
-        active_remaining: float,
-        unavailable: bool,
-    ) -> None:
-        icon = self.assets.skill_icon(kind, color, size)
-        rect = icon.get_rect(center=center)
-        hover_rect = pygame.Rect(
-            center.x - size * 0.58,
-            center.y - size * 0.58,
-            size * 1.16,
-            size * 1.42,
-        )
-        hovered = hover_rect.collidepoint(self.logical_mouse())
-        ready = cooldown_remaining <= 0 and not unavailable
-        progress = 1.0 if cooldown_remaining <= 0 else 1.0 - cooldown_remaining / max(0.1, cooldown_duration)
-        dim = icon.copy()
-        dim.set_alpha(72 if not unavailable else 48)
-        surface.blit(dim, rect)
-        if not unavailable:
-            clip_height = int(size * max(0.0, min(1.0, progress)))
-            if active_remaining > 0 or ready:
-                clip_height = size
-            if clip_height > 0:
-                area = pygame.Rect(0, size - clip_height, size, clip_height)
-                surface.blit(icon, (rect.x, rect.y + size - clip_height), area)
-            if 0 < cooldown_remaining and active_remaining <= 0:
-                line_y = rect.bottom - clip_height
-                pygame.draw.line(
-                    surface,
-                    (210, 252, 255),
-                    (rect.x + int(size * 0.17), line_y),
-                    (rect.right - int(size * 0.17), line_y),
-                    3,
-                )
-
-        ticks = pygame.time.get_ticks() / 1000
-        if ready:
-            radius = size // 2 + 4 + int((math.sin(ticks * 5.2) + 1) * 1.5)
-            pygame.draw.circle(surface, color, center, radius, 3)
-        elif active_remaining > 0:
-            radius = size // 2 + 5
-            for segment in range(4):
-                start = ticks * 2.0 + segment * math.pi / 2
-                pygame.draw.arc(
-                    surface,
-                    color,
-                    pygame.Rect(center.x - radius, center.y - radius, radius * 2, radius * 2),
-                    start,
-                    start + 0.72,
-                    4,
-                )
-        else:
-            pygame.draw.circle(surface, (*color, 90), center, size // 2 + 4, 2)
-        if hovered:
-            pygame.draw.circle(surface, (235, 252, 255), center, size // 2 + 8, 2)
-
-        if active_remaining > 0:
-            timer = f"{active_remaining:.1f}" if active_remaining < 10 else f"{math.ceil(active_remaining)}"
-        elif unavailable:
-            timer = "满"
-        elif ready:
-            timer = "就绪"
-        else:
-            timer = f"{cooldown_remaining:.1f}" if cooldown_remaining <= 10 else f"{math.ceil(cooldown_remaining)}"
-        self.draw_text(surface, timer, 21 if len(timer) <= 2 else 17, WHITE if not unavailable else MUTED, center, bold=True)
-
-        badge_center = pygame.Vector2(rect.right - 6, rect.y + 8)
-        pygame.draw.circle(surface, (5, 18, 38), badge_center, 15)
-        pygame.draw.circle(surface, color if not unavailable else MUTED, badge_center, 15, 2)
-        self.draw_text(surface, key, 10 if key == "空格" else 12, WHITE, badge_center, bold=True)
-        self.draw_text(
-            surface,
-            label,
-            13,
-            color if not unavailable else MUTED,
-            (center.x, rect.bottom + 12),
-            bold=True,
-        )
-        self.draw_text(
-            surface,
-            f"{key} / 点击",
-            10,
-            (124, 157, 185),
-            (center.x, rect.bottom + 29),
-        )
-
-    def _draw_warning(self, surface: pygame.Surface) -> None:
-        wave = 0.5 + 0.5 * math.sin(pygame.time.get_ticks() / 1000 * math.pi * 2.2)
-        alpha = int(55 + wave * 180)
-        frame = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-        pygame.draw.rect(frame, (255, 18, 8, alpha), pygame.Rect(0, 0, WIDTH, HEIGHT), 13)
-        progress = 1.0 - self.warning.remaining / max(0.1, self.warning.duration)
-        scanner_x = int(progress * WIDTH)
-        pygame.draw.ellipse(frame, (255, 70, 30, alpha), pygame.Rect(scanner_x - 70, 0, 140, 16))
-        plate = pygame.Rect(390, 260, 500, 116)
-        pygame.draw.rect(frame, (75, 3, 8, 190), plate)
-        pygame.draw.rect(frame, (255, 45, 28, alpha), plate, 2)
-        surface.blit(frame, (0, 0))
-        if self.warning.kind == "boss":
-            text = "警告：高能反应接近\n黑曜核心即将抵达"
-        else:
-            text = f"警告：大规模编队接近\n{max(1, math.ceil(self.warning.remaining))}"
-        lines = text.splitlines()
-        for index, line in enumerate(lines):
-            self.draw_text(
-                surface,
-                line,
-                31 if index == 0 else 27,
-                (255, 94, 74),
-                (WIDTH / 2, 296 + index * 38),
-                bold=True,
-                shadow=True,
-            )
-
-    def _draw_toast(self, surface: pygame.Surface) -> None:
+    def _draw_toast(self, surface):
         alpha = int(255 * min(1.0, self.toast.remaining * 2))
-        plate = pygame.Surface((430, 48), pygame.SRCALPHA)
-        plate.fill((5, 24, 48, int(alpha * 0.88)))
-        surface.blit(plate, (425, 206))
-        self.draw_text(surface, self.toast.text, 18, (224, 245, 255, alpha), (WIDTH / 2, 230), bold=True)
-
-    def _draw_pause(self, surface: pygame.Surface) -> None:
-        overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-        overlay.fill((1, 4, 14, 230))
-        surface.blit(overlay, (0, 0))
-        self.draw_text(surface, "游戏暂停", 54, WHITE, (WIDTH / 2, 220), bold=True, shadow=True)
-        self.draw_button(surface, pygame.Rect(480, 330, 320, 64), "继续战斗", True)
-        self.draw_button(surface, pygame.Rect(480, 414, 320, 64), "重新开始", False)
-        self.draw_button(surface, pygame.Rect(480, 498, 320, 64), "返回主菜单", False)
-        self.draw_text(surface, "主音量", 16, MUTED, (WIDTH / 2, 586))
-        slider = pygame.Rect(480, 604, 320, 24)
-        pygame.draw.rect(surface, (23, 35, 51), slider, border_radius=12)
-        fill = slider.copy()
-        fill.width = int(fill.width * self.sounds.volume)
-        pygame.draw.rect(surface, CYAN, fill, border_radius=12)
-
-    def _draw_result(self, surface: pygame.Surface) -> None:
-        overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-        overlay.fill((1, 4, 14, 238))
-        surface.blit(overlay, (0, 0))
-        title = "任务完成" if self.result_victory else "战机损毁"
-        color = (76, 255, 174) if self.result_victory else (255, 66, 52)
-        self.draw_text(surface, title, 58, color, (WIDTH / 2, 230), bold=True, shadow=True)
-        self.draw_text(surface, f"本局得分　{self.score:,}", 28, WHITE, (WIDTH / 2, 328), bold=True)
-        self.draw_text(surface, f"最高得分　{self.high_score:,}", 21, MUTED, (WIDTH / 2, 370))
-        self.draw_button(surface, pygame.Rect(480, 440, 320, 66), "再次出战", True)
-        self.draw_button(surface, pygame.Rect(480, 525, 320, 62), "返回主菜单", False)
-
-    def draw_panel(
-        self,
-        surface: pygame.Surface,
-        rect: pygame.Rect,
-        color: tuple[int, ...],
-        border: tuple[int, int, int],
-    ) -> None:
-        panel = pygame.Surface(rect.size, pygame.SRCALPHA)
-        pygame.draw.rect(panel, color, panel.get_rect(), border_radius=8)
-        pygame.draw.rect(panel, (*border, 180), panel.get_rect(), 1, border_radius=8)
-        surface.blit(panel, rect)
-
-    def draw_button(
-        self,
-        surface: pygame.Surface,
-        rect: pygame.Rect,
-        label: str,
-        primary: bool,
-        *,
-        font_size: int = 21,
-        hovered: bool | None = None,
-    ) -> None:
-        if hovered is None:
-            hovered = rect.collidepoint(self.logical_mouse())
-        base = (18, 87, 137) if primary else (9, 22, 43)
-        if hovered:
-            base = (31, 136, 185) if primary else (17, 48, 76)
-        pygame.draw.rect(surface, base, rect, border_radius=5)
-        pygame.draw.rect(surface, (38, 151, 204) if primary else (30, 73, 104), rect, 1, border_radius=5)
-        lines = label.splitlines()
-        for index, line in enumerate(lines):
-            self.draw_text(
-                surface,
-                line,
-                font_size if len(lines) == 1 else max(14, font_size - 2),
-                WHITE,
-                (rect.centerx, rect.centery + (index - (len(lines) - 1) / 2) * (font_size + 2)),
-                bold=True,
-            )
+        area = pygame.Rect(453, 91, 374, 36)
+        arcade.wash(surface, area, arcade.NAVY, int(alpha * 0.78))
+        self.draw_text(surface, self.toast.text, 16, (*arcade.WHITE, alpha), area.center, bold=True)
 
     def draw_text(
         self,

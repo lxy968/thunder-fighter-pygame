@@ -42,6 +42,7 @@ if (-not (Test-Path -LiteralPath $output)) {
 $distributionRoot = Split-Path -Parent $output
 Copy-Item -LiteralPath (Join-Path $projectRoot "RUN_INSTRUCTIONS_CN.txt") -Destination $distributionRoot -Force
 Copy-Item -LiteralPath (Join-Path $projectRoot "LaunchGame.bat") -Destination (Join-Path $distributionRoot $launchName) -Force
+Copy-Item -LiteralPath (Join-Path $assetSource "CREDITS.md") -Destination $distributionRoot -Force
 $zipPath = Join-Path $projectRoot ($productName + "_Windows.zip")
 Compress-Archive -LiteralPath $distributionRoot -DestinationPath $zipPath -Force
 Write-Host "构建完成：$output"

@@ -104,7 +104,7 @@ AIRCRAFT: Final[tuple[AircraftSpec, ...]] = (
         0,
         (51, 179, 255),
         (217, 242, 255),
-        "Player_Aegis.png",
+        "AE.png",
         28,
     ),
     AircraftSpec(
@@ -121,7 +121,7 @@ AIRCRAFT: Final[tuple[AircraftSpec, ...]] = (
         2,
         (38, 235, 242),
         (166, 209, 255),
-        "Player_Comet.png",
+        "CM.png",
         24,
     ),
     AircraftSpec(
@@ -138,7 +138,7 @@ AIRCRAFT: Final[tuple[AircraftSpec, ...]] = (
         5,
         (61, 107, 191),
         (199, 219, 240),
-        "Player_Bastion.png",
+        "BA.png",
         34,
     ),
 )
@@ -198,7 +198,7 @@ ENEMIES: Final[dict[str, EnemySpec]] = {
         2.2,
         300,
         (191, 31, 38),
-        "Enemy_Scout.png",
+        "scout.png",
     ),
     "weaver": EnemySpec(
         "weaver",
@@ -213,7 +213,7 @@ ENEMIES: Final[dict[str, EnemySpec]] = {
         2.2,
         300,
         (158, 20, 41),
-        "Enemy_Weaver.png",
+        "weaver.png",
     ),
     "hunter": EnemySpec(
         "hunter",
@@ -228,7 +228,7 @@ ENEMIES: Final[dict[str, EnemySpec]] = {
         2.2,
         300,
         (107, 31, 33),
-        "Enemy_Hunter.png",
+        "hunter.png",
     ),
     "elite": EnemySpec(
         "elite",
@@ -243,14 +243,14 @@ ENEMIES: Final[dict[str, EnemySpec]] = {
         1.1,
         375,
         (122, 31, 179),
-        "Enemy_Elite.png",
+        "elite.png",
         True,
     ),
 }
 
 
 WAVES: Final[tuple[WaveSpec, ...]] = (
-    WaveSpec(0, 10, "scout", 5, 1.65, 1, "single"),
+    WaveSpec(0, 10, "scout", 12, 1.3, 3, "v"),
     WaveSpec(10, 20, "scout", 18, 1.05, 2, "pair"),
     WaveSpec(30, 35, "weaver", 34, 0.82, 3, "v"),
     WaveSpec(65, 32, "mixed", 40, 0.72, 3, "alternating"),
